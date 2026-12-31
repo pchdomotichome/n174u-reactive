@@ -125,6 +125,15 @@ openrgb -d 0 -m Static -c FF00FF             # LED GPU0
 - Actividad GPU con histéresis: entrada requiere `active_confirm_s` (2 s) por encima de `active_util_pct` (10 %) o `active_power_w` (150 W); una vez activa se mantiene con `active_util_exit_pct` (5 %) / potencia y `hold_active_s` (5 s). Campos nuevos en `gpu_leds` y en la WebUI.
 - `tests/test_p1.py`: parser (N/A, coma decimal, fallo), histéresis/poda/stale, timing de bajada, cambio de canal y fail-safe sin temperaturas.
 
+**P2 — SDK, efectos y WebUI (Arena F05–F07/F13/F15–F17/F20–F22):**
+- SDK: `drain()` parsea paquetes completos (con buffer para fragmentos) e interpreta **ACKs** (pkt 10, `acked_pkt_id` + `status`); cuenta `acks_ok/acks_err` y loguea errores. `/api/state` expone `sdk` y `sensors`.
+- Manual mode: al activarse cierra el SDK y vacía la cola de jobs CLI de GPU (no mantiene conexión ni trabajos pendientes); al desactivarse reconecta y reafirma Direct. `GpuLedWorker` reintenta una vez y verifica `returncode`; si falla avisa al loop para reintentar en el próximo poll.
+- Rendimiento: `send_frame` hace **diff** y no reenvía frames idénticos (pero drena ACKs siempre); socket con timeout de 1 s; `nvidia-smi` timeout 2 s; frame actual de 63 LEDs (~270 B).
+- Efectos: fases acumulativas (`phase_breathe`, `phase_rainbow`, `phase_wave`, `phase_move`) — cambiar velocidad/período/efecto en caliente no produce saltos de fase.
+- WebUI: `safeHex` para todos los colores que van a `innerHTML`/estilos; CSP ya activa; pestañas con `role=tab/tablist/tabpanel`, `aria-selected`, navegación con flechas/Home/End; labels accesibles en filas; `:focus-visible` global; tabs con scroll horizontal en pantallas chicas; `--dim` ajustado a contraste ≥4.5:1.
+- UX/estado: hints de ACK (`reactivo · ACK ok`, error, esperando ACK), edad de sensores GPU, validación pre-POST en el cliente (números finitos + `checkValidity`), botón Guardar deshabilitado mientras guarda y aviso si la respuesta trae `requires_restart` (`web.*` o `zone_sizes`).
+- `tests/test_p2.py`: ACKs fragmentados/error, fases al cambiar velocidad, diff de frames.
+
 ## Configuración (config.json)
 
 | Sección | Claves | Notas |

@@ -305,7 +305,7 @@ def read_gpus():
             ["nvidia-smi",
              "--query-gpu=index,memory.used,power.draw,utilization.gpu,temperature.gpu",
              "--format=csv,noheader,nounits"],
-            stderr=subprocess.DEVNULL, text=True, timeout=4, env=env)
+            stderr=subprocess.DEVNULL, text=True, timeout=2, env=env)
     except (subprocess.SubprocessError, OSError):
         return None
     try:
@@ -351,6 +351,12 @@ class OpenRGBClient:
         self.sock = None
         self.ids = []
         self.version = 6
+        self.rx_buf = bytearray()
+        self.acks_ok = 0
+        self.acks_err = 0
+        self.last_ack_status = None
+        self.last_ack_pkt = None
+        self.last_ack_ts = 0.0
 
     @staticmethod
     def _header(dev, pid, data=b""):
@@ -401,8 +407,9 @@ class OpenRGBClient:
         except Exception:
             s.close()
             raise
-        s.settimeout(5)
+        s.settimeout(1.0)
         self.sock = s
+        self.rx_buf = bytearray()
         LOG.info("OpenRGB SDK conectado, devices=%s", self.ids)
         return self.ids
 
@@ -413,18 +420,45 @@ class OpenRGBClient:
             except OSError:
                 pass
             self.sock = None
+        self.rx_buf = bytearray()
+
+    def _parse_packets(self):
+        while len(self.rx_buf) >= 16:
+            tag, dev, pid, size = struct.unpack("<4sIII", self.rx_buf[:16])
+            if tag != b"ORGB":
+                self.rx_buf.clear()
+                raise ConnectionError("magic invalido en stream")
+            if len(self.rx_buf) < 16 + size:
+                break
+            payload = bytes(self.rx_buf[16:16 + size])
+            del self.rx_buf[:16 + size]
+            if pid == 10 and size >= 8:  # NET_PACKET_ID_ACK (protocol >= 6)
+                acked, status = struct.unpack("<II", payload[:8])
+                self.last_ack_pkt = acked
+                self.last_ack_status = status
+                self.last_ack_ts = time.monotonic()
+                if status == 0:
+                    self.acks_ok += 1
+                else:
+                    self.acks_err += 1
+                    LOG.warning("OpenRGB ACK con error: pkt=%s status=%s", acked, status)
 
     def drain(self):
-        """Discard async notifications from the server."""
+        """Read async server packets (ACKs, notifications) without blocking."""
         if self.sock is None:
             return
         while True:
             r, _, _ = select.select([self.sock], [], [], 0)
             if not r:
                 break
-            data = self.sock.recv(65536)
+            try:
+                data = self.sock.recv(4096)
+            except (BlockingIOError, InterruptedError):
+                break
             if not data:
                 raise ConnectionError("socket cerrado")
+            self.rx_buf.extend(data)
+        self._parse_packets()
 
     def send_leds(self, dev_id, colors):
         if self.sock is None:
@@ -446,9 +480,10 @@ class OpenRGBClient:
 class GpuLedWorker(threading.Thread):
     """Runs openrgb CLI against the SDK server so GPU I2C writes never block the animation."""
 
-    def __init__(self, host, port):
+    def __init__(self, host, port, on_result=None):
         super().__init__(daemon=True)
         self.host, self.port = host, port
+        self.on_result = on_result
         self.cond = threading.Condition()
         self.pending = []
 
@@ -456,6 +491,10 @@ class GpuLedWorker(threading.Thread):
         with self.cond:
             self.host, self.port = host, port
             self.cond.notify()
+
+    def clear_pending(self):
+        with self.cond:
+            self.pending = []
 
     def set_color(self, idx, hexcolor):
         with self.cond:
@@ -473,11 +512,22 @@ class GpuLedWorker(threading.Thread):
                 host, port = self.host, self.port
             cmd = ["/usr/local/bin/openrgb", "--client", "%s:%d" % (host, port),
                    "-d", str(idx), "-m", "Static", "-c", color]
-            try:
-                subprocess.run(cmd, env=env, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=15)
-            except Exception as e:
-                LOG.warning("GPU LED idx=%s color=%s fallo: %s", idx, color, e)
+            ok = False
+            for attempt in (1, 2):
+                try:
+                    p = subprocess.run(cmd, env=env, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=15)
+                    if p.returncode == 0:
+                        ok = True
+                        break
+                    LOG.warning("GPU LED idx=%s color=%s rc=%s (intento %s)",
+                                idx, color, p.returncode, attempt)
+                except Exception as e:
+                    LOG.warning("GPU LED idx=%s color=%s fallo: %s (intento %s)",
+                                idx, color, e, attempt)
+                time.sleep(0.25)
+            if not ok and self.on_result:
+                self.on_result(idx, color, False)
 
 
 # ------------------------------------------------------------------- daemon --
@@ -493,7 +543,8 @@ class Reactive:
         self.nct = find_hwmon("nct6799")
         self.k10 = find_hwmon("k10temp")
         self.orclient = OpenRGBClient(cfg["openrgb"]["host"], cfg["openrgb"]["port"])
-        self.gpu_worker = GpuLedWorker(cfg["openrgb"]["host"], cfg["openrgb"]["port"])
+        self.gpu_worker = GpuLedWorker(cfg["openrgb"]["host"], cfg["openrgb"]["port"],
+                                       on_result=self._gpu_led_result)
         self.gpu_worker.start()
         self.last_connected = 0.0
         self.or_connected = False
@@ -517,12 +568,22 @@ class Reactive:
 
         self.glow = 0.0
         self.prev_t = time.monotonic()
+        self.last_sent_colors = None
+        self.last_requires_restart = []
+        self.phase_breathe = 0.0
+        self.phase_rainbow = 0.0
+        self.phase_wave = 0.0
+        self.phase_move = 0.0
         self.manual_flag = MANUAL_FLAG
         self.manual = os.path.exists(self.manual_flag)
         strip_leds = int(cfg.get("strip", {}).get("leds", 46))
         self.preview_strip = ["000000"] * max(1, strip_leds)
         self.preview_rings = "000000"
         self.last_frame_ts = 0.0
+
+    def _gpu_led_result(self, idx, color, ok):
+        if not ok and self.gpu_led_last.get(idx) == color:
+            self.gpu_led_last.pop(idx, None)  # retry from the loop next poll
 
     # --- config -------------------------------------------------------------
     def get_config(self):
@@ -551,6 +612,12 @@ class Reactive:
             self.reconnect_requested = True
             self.gpu_worker.update_endpoint(new_or["host"], int(new_or["port"]))
             LOG.info("OpenRGB endpoint cambio: reconexion pedida al loop")
+        restart = []
+        if old.get("web") != cfg.get("web"):
+            restart.append("web (host/port) requiere reiniciar el daemon")
+        if old_or.get("zone_sizes") != new_or.get("zone_sizes"):
+            restart.append("zone_sizes: redimensionar zonas en OpenRGB (-sz) y reiniciar el server")
+        self.last_requires_restart = restart
         return True, None
 
     # --- OpenRGB connection -------------------------------------------------
@@ -563,11 +630,13 @@ class Reactive:
             self.orclient.close()
             self.or_connected = False
             self.last_connected = 0.0
+            self.last_sent_colors = None
         if self.or_connected:
             if (self.orclient.host, self.orclient.port) != (host, port):
                 self.orclient.close()
                 self.or_connected = False
                 self.last_connected = 0.0
+                self.last_sent_colors = None
             else:
                 return
         if now - self.last_connected < 2.0:
@@ -584,6 +653,7 @@ class Reactive:
             # client may have left it in Static/effect mode (e.g. OpenRGB GUI/CLI).
             self.orclient.set_custom_mode(self.or_dev_id)
             self.or_connected = True
+            self.last_sent_colors = None
             self.gpu_led_last.clear()  # force resend GPU states after reconnect
             LOG.info("OpenRGB device_id asus=%s (modo Direct reafirmado)", self.or_dev_id)
         except Exception as e:
@@ -704,37 +774,33 @@ class Reactive:
     # --- lighting effects ---------------------------------------------------
     def _effect_strip(self, name, now, t_max, active, brightness, n):
         stops = self.cfg["heat_stops"]
-        ecfg = self.cfg.get("effects", {})
         scfg = self.cfg.get("strip", {})
         heat = temp_color(t_max, stops)
-        elapsed = now - self.anim_origin
         if name == "off":
             return [(0, 0, 0)] * n
         if name == "static":
             return [scale(heat, brightness)] * n
         if name == "breathe":
-            period = max(0.5, float(ecfg.get("breathe_period_s", 4.0)))
-            f = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(2 * math.pi * elapsed / period))
+            f = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(self.phase_breathe))
             return [scale(heat, brightness * f)] * n
         if name == "rainbow":
-            speed = float(ecfg.get("rainbow_speed", 0.35))
-            return [scale(hsv_color(elapsed * speed + i / max(1, n)), brightness) for i in range(n)]
+            return [scale(hsv_color(self.phase_rainbow + i / max(1, n)), brightness) for i in range(n)]
         if name == "wave":
-            speed = float(ecfg.get("wave_speed", 2.0))
             out = []
             for i in range(n):
-                f = 0.25 + 0.75 * (0.5 + 0.5 * math.sin(2 * math.pi * (i * 4.0 / max(1, n)) - elapsed * speed))
+                f = 0.25 + 0.75 * (0.5 + 0.5 * math.sin(
+                    2 * math.pi * (i * 4.0 / max(1, n)) - self.phase_wave))
                 out.append(scale(heat, brightness * f))
             return out
         if name in ("comet", "visor"):
             if name == "comet":
                 trail = max(2, int(scfg.get("trail_len", 22)))
-                speed = float(scfg.get("sweep_speed_leds_s", 35.0))
+                move = self.phase_move
             else:
                 trail = max(2, min(8, int(scfg.get("trail_len", 22))))
-                speed = float(scfg.get("sweep_speed_leds_s", 35.0)) * 1.5
+                move = self.phase_move * 1.5
             period = 2.0 * (n - 1)
-            raw = (elapsed * speed) % period if period > 0 else 0.0
+            raw = (move % period) if period > 0 else 0.0
             head = raw if raw <= n - 1 else period - raw
             heads = [head]
             if name == "comet" and active:
@@ -757,20 +823,16 @@ class Reactive:
 
     def _effect_ring(self, name, now, t_max, brightness):
         stops = self.cfg["heat_stops"]
-        ecfg = self.cfg.get("effects", {})
         heat = temp_color(t_max, stops)
-        elapsed = now - self.anim_origin
         if name == "off":
             return (0, 0, 0)
         if name == "static":
             return scale(heat, brightness)
         if name == "breathe":
-            period = max(0.5, float(ecfg.get("breathe_period_s", 4.0)))
-            f = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(2 * math.pi * elapsed / period))
+            f = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(self.phase_breathe))
             return scale(heat, brightness * f)
         if name == "rainbow":
-            speed = float(ecfg.get("rainbow_speed", 0.35))
-            return scale(hsv_color(elapsed * speed), brightness)
+            return scale(hsv_color(self.phase_rainbow), brightness)
         return scale(heat, brightness)
 
     def frame_colors(self, now, dt):
@@ -781,7 +843,7 @@ class Reactive:
             1, 0, int(scfg.get("leds", 46)), int(rcfg.get("leds", 16))]
         strip_n = int(scfg.get("leds", sizes[2]))
         rings_n = int(rcfg.get("leds", sizes[3]))
-        temps = [g["temp"] for g in self.gpus]
+        temps = [g["temp"] for g in self.gpus if g.get("temp") is not None]
         if self.cpu_temp is not None:
             temps.append(self.cpu_temp)
         t_max = max(temps) if temps else 45.0
@@ -792,6 +854,11 @@ class Reactive:
         self.glow += max(-step, min(step, tgt - self.glow))
 
         ecfg = cfg.get("effects", {})
+        period = max(0.5, float(ecfg.get("breathe_period_s", 4.0)))
+        self.phase_breathe = (self.phase_breathe + dt * 2.0 * math.pi / period) % (2.0 * math.pi)
+        self.phase_rainbow = (self.phase_rainbow + dt * float(ecfg.get("rainbow_speed", 0.35))) % 1.0
+        self.phase_wave = (self.phase_wave + dt * float(ecfg.get("wave_speed", 2.0))) % (2.0 * math.pi)
+        self.phase_move += dt * float(scfg.get("sweep_speed_leds_s", 35.0))
 
         ring_idle = self._effect_ring(ecfg.get("rings_idle", "breathe"), now, t_max,
                                       rcfg.get("brightness_idle", 0.22))
@@ -818,13 +885,18 @@ class Reactive:
         if not self.or_connected or self.or_dev_id is None:
             return
         try:
-            self.orclient.drain()
+            self.orclient.drain()  # also consumes ACKs and updates sdk health
+            if colors == self.last_sent_colors:
+                self.last_frame_ts = now
+                return
             self.orclient.send_leds(self.or_dev_id, colors)
+            self.last_sent_colors = list(colors)
             self.last_frame_ts = now
         except (OSError, ConnectionError, AttributeError) as e:
             LOG.warning("OpenRGB envio fallo: %s", e)
             self.orclient.close()
             self.or_connected = False
+            self.last_sent_colors = None
 
     # --- GPU LEDs -----------------------------------------------------------
     def update_gpu_leds(self, now):
@@ -976,6 +1048,17 @@ class Reactive:
                 "or_connected": self.or_connected,
                 "last_frame_age_s": round(time.monotonic() - self.last_frame_ts, 2) if self.last_frame_ts else None,
             },
+            "sdk": {
+                "acks_ok": self.orclient.acks_ok,
+                "acks_err": self.orclient.acks_err,
+                "last_ack_status": self.orclient.last_ack_status,
+                "last_ack_pkt": self.orclient.last_ack_pkt,
+                "last_ack_age_s": (round(time.monotonic() - self.orclient.last_ack_ts, 2)
+                                   if self.orclient.last_ack_ts else None),
+            },
+            "sensors": {
+                "gpu_age_s": round(time.monotonic() - self.gpu_fresh_ts, 1) if self.gpu_fresh_ts else None,
+            },
         }
 
     # --- main ---------------------------------------------------------------
@@ -991,15 +1074,23 @@ class Reactive:
             cfg = self.cfg  # hot-reloaded snapshot
             poll_s = max(0.1, float(cfg.get("poll_interval", 1.0)))
             frame_dt = 1.0 / max(1.0, float(cfg.get("fps", 10)))
-            self._ensure_or(now)
             manual_now = os.path.exists(self.manual_flag)
             if manual_now != self.manual:
                 self.manual = manual_now
                 if self.manual:
-                    LOG.info("modo manual ON: pauso LEDs reactivos (fans siguen activos)")
+                    LOG.info("modo manual ON: cierro SDK y pauso LEDs reactivos (fans siguen activos)")
+                    self.orclient.close()
+                    self.or_connected = False
+                    self.or_dev_id = None
+                    self.gpu_worker.clear_pending()
+                    self.gpu_led_last.clear()
                 else:
                     LOG.info("modo manual OFF: reanudo LEDs reactivos")
                     self.gpu_led_last.clear()
+                    self.last_connected = 0.0
+                    self.last_sent_colors = None
+            if not self.manual:
+                self._ensure_or(now)
             if now >= next_poll:
                 next_poll = now + poll_s
                 self.poll_sensors(now)
@@ -1142,7 +1233,8 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
         if p == "/api/config":
             ok, err = self.daemon.update_config(body)
             if ok:
-                self._send_json({"ok": True})
+                self._send_json({"ok": True,
+                                 "requires_restart": getattr(self.daemon, "last_requires_restart", [])})
             else:
                 self._send_json({"ok": False, "error": err}, 400)
         elif p == "/api/manual":
@@ -1163,7 +1255,6 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
             except OSError as e:
                 self._send_json({"ok": False, "error": str(e)}, 500)
                 return
-            self.daemon.manual = enabled
             self._send_json({"ok": True, "manual": enabled})
 
 

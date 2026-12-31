@@ -22,6 +22,10 @@ def make_reactive():
     ]
     r.cpu_temp = 46.0
     r.anim_origin = 0.0
+    r.phase_breathe = 0.0
+    r.phase_rainbow = 0.0
+    r.phase_wave = 0.0
+    r.phase_move = 0.0
     r.glow = 1.0
     r.preview_strip = ["000000"] * int(cfg["strip"]["leds"])
     r.preview_rings = "000000"
@@ -65,8 +69,10 @@ class LogicTest(unittest.TestCase):
 
     def test_comet_moves(self):
         r = make_reactive()
+        r.phase_move = 0.0
         a = r._effect_strip("comet", 0.0, 55.0, True, 1.0, 120)
-        b = r._effect_strip("comet", 1.0, 55.0, True, 1.0, 120)
+        r.phase_move = 30.0
+        b = r._effect_strip("comet", 0.0, 55.0, True, 1.0, 120)
         self.assertNotEqual(a, b)
 
     def test_frame_colors(self):

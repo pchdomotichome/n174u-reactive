@@ -6,7 +6,7 @@ El motor de efectos es propio (Python stdlib, sin dependencias) y trabaja en **D
 
 Cada frame (≈10 fps):
 
-1. Se calcula `Tmax = max(temp GPU0, temp GPU1, CPU Tctl)` y la **paleta térmica** (`heat_stops`) da un color RGB.
+1. Se calcula `Tmax = max(temp GPU0, temp GPU1, CPU Tctl)` y la **paleta térmica** (`heat_stops`) da un color RGB. Las fases de animación (`breathe`, `rainbow`, `wave`, `comet/visor`) se acumulan por frame, así que cambiar velocidades o períodos en caliente no produce saltos.
 2. Se calcula `glow ∈ [0,1]` (1 si alguna GPU está en estado `active`, 0 si no), con fade de ~0.8 s.
 3. Se renderiza el **efecto idle** con el brillo idle y el **efecto activo** con el brillo activo.
 4. Se mezclan ambos por LED con `glow` (crossfade). Así el cambio idle→activo es suave y no hay saltos.

@@ -43,8 +43,13 @@ function toast(msg, err) {
   toastTimer = setTimeout(() => el.classList.remove("show"), 2800);
 }
 
+function safeHex(v, fallback = "000000") {
+  const s = String(v || "").replace("#", "").toUpperCase();
+  return /^[0-9A-F]{6}$/.test(s) ? s : fallback;
+}
+
 function hexToRgba(hex, a) {
-  const h = String(hex || "000000").replace("#", "");
+  const h = safeHex(hex);
   const r = parseInt(h.slice(0, 2), 16) || 0;
   const g = parseInt(h.slice(2, 4), 16) || 0;
   const b = parseInt(h.slice(4, 6), 16) || 0;
@@ -62,15 +67,36 @@ function fmtUptime(sec) {
 }
 
 /* ------------------------------------------------------------- tabs -------- */
-function setTab(name) {
+function setTab(name, focus) {
   activeTab = name;
-  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  const tabs = Array.from(document.querySelectorAll(".tab"));
+  tabs.forEach(b => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+    b.tabIndex = on ? 0 : -1;
+    if (on && focus) b.focus();
+  });
   document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + name));
   $("saveBar").classList.toggle("visible", name !== "panel");
   if (name !== "panel" && !cfg) loadConfig();
 }
 
-document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
+const tabButtons = Array.from(document.querySelectorAll(".tab"));
+tabButtons.forEach((b, i) => {
+  b.addEventListener("click", () => setTab(b.dataset.tab));
+  b.addEventListener("keydown", (ev) => {
+    let ni = null;
+    if (ev.key === "ArrowRight") ni = (i + 1) % tabButtons.length;
+    else if (ev.key === "ArrowLeft") ni = (i - 1 + tabButtons.length) % tabButtons.length;
+    else if (ev.key === "Home") ni = 0;
+    else if (ev.key === "End") ni = tabButtons.length - 1;
+    if (ni !== null) {
+      ev.preventDefault();
+      setTab(tabButtons[ni].dataset.tab, true);
+    }
+  });
+});
 
 /* ------------------------------------------------------------- config ------ */
 function fillSelect(el, options, val) {
@@ -107,10 +133,10 @@ function addOptionRow(container, opts) {
   const row = document.createElement("div");
   row.className = "row";
   row.innerHTML = `
-    <input type="number" class="w-temp temp" step="1" min="-20" max="120">
-    <input type="color" class="color-in color">
-    <input type="text" class="hex-in hex" maxlength="6" spellcheck="false">
-    <button class="del" type="button" title="Eliminar">✕</button>`;
+    <input type="number" class="w-temp temp" step="1" min="-20" max="120" aria-label="Temperatura del punto">
+    <input type="color" class="color-in color" aria-label="Color del punto">
+    <input type="text" class="hex-in hex" maxlength="6" spellcheck="false" aria-label="Color hexadecimal">
+    <button class="del" type="button" title="Eliminar" aria-label="Eliminar punto">✕</button>`;
   row.querySelector(".temp").value = opts.temp;
   row.querySelector(".color").value = "#" + opts.hex;
   row.querySelector(".hex").value = opts.hex;
@@ -138,9 +164,9 @@ function addCurveRow(container, temp, pwm) {
   const row = document.createElement("div");
   row.className = "row";
   row.innerHTML = `
-    <input type="number" class="w-temp temp" step="1" min="20" max="110">
-    <input type="number" class="w-pwm pwm" step="1" min="0" max="255">
-    <button class="del" type="button" title="Eliminar">✕</button>`;
+    <input type="number" class="w-temp temp" step="1" min="20" max="110" aria-label="Temperatura de la curva">
+    <input type="number" class="w-pwm pwm" step="1" min="0" max="255" aria-label="PWM de la curva">
+    <button class="del" type="button" title="Eliminar" aria-label="Eliminar punto de curva">✕</button>`;
   row.querySelector(".temp").value = temp;
   row.querySelector(".pwm").value = pwm;
   row.querySelector(".temp").addEventListener("input", markDirty);
@@ -298,25 +324,53 @@ async function loadConfig() {
   }
 }
 
+function validateForms() {
+  const inputs = document.querySelectorAll("#view-effects input, #view-fans input, #view-gpu input");
+  for (const el of inputs) {
+    if (el.type === "number" && (el.value === "" || !Number.isFinite(Number(el.value)))) {
+      toast("Valor numérico inválido en " + (el.id || "campo"), true);
+      el.focus();
+      return false;
+    }
+    if (!el.checkValidity()) {
+      if (el.reportValidity) el.reportValidity();
+      toast("Revisá los valores fuera de rango", true);
+      return false;
+    }
+  }
+  return true;
+}
+
 async function saveConfig() {
-  if (!cfg) return;
+  if (!cfg || !validateForms()) return;
   const payload = collectConfig();
+  const btn = $("saveBtn");
+  btn.disabled = true;
   try {
-    await api("/api/config", {
+    const res = await api("/api/config", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload),
     });
     cfg = payload;
     setDirty(false);
-    $("saveStatus").textContent = "Guardado ✓";
-    $("saveStatus").className = "save-status ok";
     updateEffectHints();
-    toast("Configuración guardada y aplicada");
+    const rr = (res && res.requires_restart) || [];
+    if (rr.length) {
+      $("saveStatus").textContent = "Guardado · requiere reinicio: " + rr.join("; ");
+      $("saveStatus").className = "save-status err";
+      toast("Guardado, pero requiere reinicio: " + rr.join("; "), true);
+    } else {
+      $("saveStatus").textContent = "Guardado ✓";
+      $("saveStatus").className = "save-status ok";
+      toast("Configuración guardada y aplicada");
+    }
   } catch (e) {
     $("saveStatus").textContent = "Error: " + e.message;
     $("saveStatus").className = "save-status err";
     toast("Error al guardar: " + e.message, true);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -332,7 +386,7 @@ function renderGpuCards(state) {
     const slot = GPU_SLOTS[g.index] || "";
     const vramGb = (g.vram_mb / 1024).toFixed(1);
     const util = Math.max(0, Math.min(100, g.util || 0));
-    const led = g.led || "000000";
+    const led = safeHex(g.led);
     return `
     <div class="gpu-card">
       <div class="gpu-top">
@@ -361,7 +415,7 @@ function renderGpuCards(state) {
 
 function renderLighting(state) {
   const l = state.lighting || {};
-  const strip = l.strip || [];
+  const strip = (l.strip || []).map(c => safeHex(c));
   if (strip.length) {
     let L, F, R;
     const segs = cfg && cfg.strip && Array.isArray(cfg.strip.u_segments) ? cfg.strip.u_segments : null;
@@ -390,7 +444,7 @@ function renderLighting(state) {
     $("stripFront").style.background = grad(L, F, "to right");
     $("stripRight").style.background = grad(L + F, R, "to top");
   }
-  const ring = l.rings || "000000";
+  const ring = safeHex(l.rings);
   document.querySelectorAll("#ringsPreview .ring-dot").forEach(el => {
     el.style.borderColor = `#${ring}`;
     el.style.boxShadow = `0 0 16px ${hexToRgba(ring, 0.65)}`;
@@ -400,7 +454,7 @@ function renderLighting(state) {
   if (logos) {
     const gpus = state.gpus || [];
     logos.innerHTML = gpus.map(g => {
-      const led = g.led || "000000";
+      const led = safeHex(g.led);
       const isOff = !parseInt(led, 16);
       const color = isOff ? "#1a2330" : "#" + led;
       const glow = isOff ? "transparent" : hexToRgba(led, 0.55);
@@ -411,10 +465,20 @@ function renderLighting(state) {
       </div>`;
     }).join("");
     const hint = $("gpuLedHint");
-    if (hint) hint.textContent = gpus.map(g => `GPU${g.index} ${g.state} #${g.led || "000000"}`).join(" · ");
+    if (hint) hint.textContent = gpus.map(g => `GPU${g.index} ${g.state} #${safeHex(g.led)}`).join(" · ");
   }
 
-  $("lightHint").textContent = state.manual ? "manual · LEDs pausados" : (l.or_connected ? "reactivo · en vivo" : "OpenRGB desconectado");
+  const sdk = state.sdk || {};
+  let lh;
+  if (state.manual) lh = "manual · LEDs pausados";
+  else if (!l.or_connected) lh = "OpenRGB desconectado";
+  else if (sdk.last_ack_status != null && sdk.last_ack_status !== 0) lh = `ACK error ${sdk.last_ack_status} (${sdk.acks_err})`;
+  else if (sdk.last_ack_status === 0) lh = "reactivo · ACK ok";
+  else lh = "reactivo · esperando ACK";
+  $("lightHint").textContent = lh;
+
+  const sensors = state.sensors || {};
+  $("gpuHint").textContent = "nvidia-smi · " + (sensors.gpu_age_s != null ? "hace " + sensors.gpu_age_s + "s" : "sin datos");
 }
 
 function renderPanel(state) {

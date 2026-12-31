@@ -1,7 +1,7 @@
 :root{
   --bg:#0b0f17; --bg-subtle:#101622; --panel:#141c2b; --panel2:#1a2436; --panel3:#202d42;
   --line:#223048; --line-subtle:#192335; --line-active:#38bdf8;
-  --text:#f0f6fc; --text-muted:#94a3b8; --dim:#73849e; --dimmer:#7f92b2;
+  --text:#f0f6fc; --text-muted:#94a3b8; --dim:#7f92b2; --dimmer:#7f92b2;
   --teal:#38bdf8; --teal-glow:rgba(56,189,248,0.18); --teal-dark:#0284c7;
   --cyan:#22d3ee; --amber:#fbbf24; --red:#f87171; --green:#34d399; --green-glow:rgba(52,211,153,0.18);
   --purple:#a78bfa; --blue:#60a5fa;
@@ -14,6 +14,7 @@
 }
 
 *{box-sizing:border-box}
+:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
 html,body{margin:0;padding:0}
 body{
   background:var(--bg);
@@ -64,6 +65,7 @@ h3{font-size:12px;text-transform:uppercase;letter-spacing:0.06em;color:var(--tex
   padding:7px 12px;cursor:pointer;transition:border-color .15s,background .15s;
 }
 .btn:hover{border-color:var(--teal)}
+.btn:disabled{opacity:.55;cursor:wait}
 .btn:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
 .btn-primary{
   background:linear-gradient(135deg,#0284c7,#0ea5e9);
@@ -81,11 +83,12 @@ h3{font-size:12px;text-transform:uppercase;letter-spacing:0.06em;color:var(--tex
   display:flex;gap:4px;padding:0 22px;
   border-bottom:1px solid var(--line);
   background:var(--bg-subtle);
+  overflow-x:auto;flex-wrap:nowrap;scrollbar-width:thin;
 }
 .tab{
   background:none;border:none;border-bottom:2px solid transparent;
   color:var(--text-muted);font-family:var(--sans);font-size:12.5px;font-weight:600;
-  padding:10px 14px;cursor:pointer;
+  padding:10px 14px;cursor:pointer;white-space:nowrap;flex:0 0 auto;
 }
 .tab:hover{color:var(--text)}
 .tab.active{color:var(--teal);border-bottom-color:var(--teal)}

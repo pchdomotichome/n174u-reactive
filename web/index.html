@@ -22,16 +22,16 @@
     </div>
   </header>
 
-  <nav class="tabs">
-    <button class="tab active" data-tab="panel">Panel</button>
-    <button class="tab" data-tab="effects">Efectos</button>
-    <button class="tab" data-tab="fans">Ventilación</button>
-    <button class="tab" data-tab="gpu">GPU &amp; General</button>
+  <nav class="tabs" role="tablist" aria-label="Secciones">
+    <button class="tab active" id="tab-panel" role="tab" aria-controls="view-panel" aria-selected="true" tabindex="0" data-tab="panel">Panel</button>
+    <button class="tab" id="tab-effects" role="tab" aria-controls="view-effects" aria-selected="false" tabindex="-1" data-tab="effects">Efectos</button>
+    <button class="tab" id="tab-fans" role="tab" aria-controls="view-fans" aria-selected="false" tabindex="-1" data-tab="fans">Ventilación</button>
+    <button class="tab" id="tab-gpu" role="tab" aria-controls="view-gpu" aria-selected="false" tabindex="-1" data-tab="gpu">GPU &amp; General</button>
   </nav>
 
   <main>
     <!-- ======================= PANEL ======================= -->
-    <section id="view-panel" class="view active">
+    <section id="view-panel" class="view active" role="tabpanel" aria-labelledby="tab-panel">
       <div class="layout">
         <div class="col-main">
           <div class="card">
@@ -124,7 +124,7 @@
     </section>
 
     <!-- ======================= EFECTOS ======================= -->
-    <section id="view-effects" class="view">
+    <section id="view-effects" class="view" role="tabpanel" aria-labelledby="tab-effects">
       <div class="card">
         <div class="card-head"><h2>Tira de la base</h2><span class="tag">ARGB header 2 · 120 LEDs</span></div>
         <div class="form-grid">
@@ -205,7 +205,7 @@
     </section>
 
     <!-- ======================= FANS ======================= -->
-    <section id="view-fans" class="view">
+    <section id="view-fans" class="view" role="tabpanel" aria-labelledby="tab-fans">
       <div class="card">
         <div class="card-head">
           <h2>Curva de ventiladores</h2>
@@ -245,7 +245,7 @@
     </section>
 
     <!-- ======================= GPU & GENERAL ======================= -->
-    <section id="view-gpu" class="view">
+    <section id="view-gpu" class="view" role="tabpanel" aria-labelledby="tab-gpu">
       <div class="card">
         <div class="card-head">
           <h2>LEDs de las Zotac</h2>
