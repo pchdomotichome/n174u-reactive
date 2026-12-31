@@ -4,6 +4,7 @@ After=network.target
 
 [Service]
 Type=simple
+Environment=HOME=/root
 Environment=QT_QPA_PLATFORM=offscreen
 ExecStart=/opt/openrgb/OpenRGB.AppImage --server --server-host 0.0.0.0 --server-port 6742
 Restart=on-failure
