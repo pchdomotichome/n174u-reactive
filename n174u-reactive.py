@@ -37,6 +37,7 @@ LOG = logging.getLogger("reactive")
 STRIP_EFFECTS = ("off", "static", "breathe", "rainbow", "wave", "comet", "visor")
 RING_EFFECTS = ("off", "static", "breathe", "rainbow", "wave", "comet")
 MANUAL_FLAG = "/opt/n174u-reactive/MANUAL"
+HEARTBEAT_FILE = "/run/n174u-reactive/heartbeat"
 MAX_BODY_BYTES = 65536
 GPU_STALE_S = 5.0
 
@@ -278,6 +279,15 @@ def write_sysfs(path, value):
     except OSError as e:
         LOG.warning("no pude escribir %s=%s: %s", path, value, e)
         return False
+
+
+def write_heartbeat():
+    try:
+        os.makedirs(os.path.dirname(HEARTBEAT_FILE), exist_ok=True)
+        with open(HEARTBEAT_FILE, "w") as f:
+            f.write("%.3f\n" % time.time())
+    except OSError:
+        pass
 
 
 def _parse_nvidia_field(v, integer=False):
@@ -1164,6 +1174,7 @@ class Reactive:
         next_frame = 0.0
         next_status = 0.0
         self.prev_t = time.monotonic()
+        write_heartbeat()
         while self.running:
             now = time.monotonic()
             cfg = self.cfg  # hot-reloaded snapshot
@@ -1188,6 +1199,7 @@ class Reactive:
                 self._ensure_or(now)
             if now >= next_poll:
                 next_poll = now + poll_s
+                write_heartbeat()
                 self.poll_sensors(now)
                 if not self.manual:
                     self.update_gpu_leds(now)

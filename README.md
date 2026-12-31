@@ -44,11 +44,13 @@ Ver [docs/EFFECTS.md](docs/EFFECTS.md) para el detalle y las ideas tomadas de lo
 
 ```
 n174u-reactive.py      daemon (fans + efectos + WebUI/API embebida)
+fan_watchdog.py        watchdog independiente de fans (heartbeat → restore auto)
 config.json            configuración por defecto (umbrales, efectos, curvas, paleta)
-restore_fans.sh        devuelve pwm6 y pwm2 a auto (ExecStopPost)
+restore_fans.sh        devuelve los canales de fans de config.json a auto (ExecStopPost)
 web/                   WebUI: index.html, style.css, app.js (sin dependencias)
-systemd/               openrgb-server.service, n174u-reactive.service
-tests/test_logic.py    self-check de lógica (sin hardware)
+systemd/               openrgb-server.service, n174u-reactive.service,
+                       n174u-fan-watchdog.service, n174u-fan-watchdog.timer
+tests/                 test_logic.py, test_p0.py … test_p4.py
 docs/EFFECTS.md        efectos y referencias a plugins de OpenRGB
 docs/ARENA_REVIEW_PROMPT.md  prompt listo para revisión externa (Arena)
 ```
@@ -72,11 +74,18 @@ chmod +x /opt/n174u-reactive/n174u-reactive.py /opt/n174u-reactive/restore_fans.
 cp systemd/*.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now openrgb-server.service n174u-reactive.service
+systemctl enable --now n174u-fan-watchdog.timer
 # si existía el viejo fan-gpu-daemon.service:
 # systemctl disable --now fan-gpu-daemon.service
 ```
 
 El daemon escribe la config de forma atómica en `/opt/n174u-reactive/config.json`. `ExecStopPost` y el handler de SIGTERM restauran los fans a modo automático.
+
+### Watchdog de fans (independiente del daemon)
+
+- `n174u-reactive.service` crea `/run/n174u-reactive/` (`RuntimeDirectory`) y escribe `heartbeat` en cada poll (~1 s).
+- `n174u-fan-watchdog.timer` ejecuta `fan_watchdog.py` cada 15 s. Si el heartbeat falta o tiene más de 20 s, corre `restore_fans.sh` (lee `fans.case_pwm`/`fans.cpu_pwm` de la config y pone `pwmN_enable=5` → curva automática de BIOS) y lo registra en el journal solo en la transición.
+- Si el daemon se cuelga o muere, el timer devuelve el control a la BIOS sin depender del proceso; si vuelve, el daemon retoma el control en el siguiente poll. Probado en el host simulando heartbeat vencido: `pwm6/pwm2 enable=5` y luego de reiniciar el daemon `pwm6 enable=1`.
 
 ## WebUI
 
@@ -138,6 +147,9 @@ openrgb -d 0 -m Static -c FF00FF             # LED GPU0
 - WebUI: `safeHex` para todos los colores que van a `innerHTML`/estilos; CSP ya activa; pestañas con `role=tab/tablist/tabpanel`, `aria-selected`, navegación con flechas/Home/End; labels accesibles en filas; `:focus-visible` global; tabs con scroll horizontal en pantallas chicas; `--dim` ajustado a contraste ≥4.5:1.
 - UX/estado: hints de ACK (`reactivo · ACK ok`, error, esperando ACK), edad de sensores GPU, validación pre-POST en el cliente (números finitos + `checkValidity`), botón Guardar deshabilitado mientras guarda y aviso si la respuesta trae `requires_restart` (`web.*` o `zone_sizes`).
 - `tests/test_p2.py`: ACKs fragmentados/error, fases al cambiar velocidad, diff de frames.
+- `tests/test_p4.py`: watchdog (heartbeat fresco/stale/ausente/recuperado, log de transición y fallo de restore).
+
+**Feature #3 — watchdog de fans** (`systemd/n174u-fan-watchdog.{service,timer}` + `fan_watchdog.py` + heartbeat en el daemon).
 
 ## Configuración (config.json)
 

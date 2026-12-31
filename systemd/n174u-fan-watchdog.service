@@ -1,0 +1,7 @@
+[Unit]
+Description=n174u fan watchdog (restores BIOS auto when daemon heartbeat is stale)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/n174u-reactive/fan_watchdog.py

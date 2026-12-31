@@ -5,6 +5,7 @@ Wants=openrgb-server.service
 
 [Service]
 Type=simple
+RuntimeDirectory=n174u-reactive
 ExecStart=/usr/bin/python3 /opt/n174u-reactive/n174u-reactive.py --config /opt/n174u-reactive/config.json
 Restart=on-failure
 RestartSec=2

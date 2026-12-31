@@ -1,0 +1,10 @@
+[Unit]
+Description=n174u fan watchdog timer
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
