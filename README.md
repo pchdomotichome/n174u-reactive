@@ -107,11 +107,20 @@ openrgb -d 0 -m Static -c FF00FF             # LED GPU0
 
 > **Seguridad:** ni el WebUI (8090) ni el OpenRGB SDK (6742) tienen autenticación. Están pensados para LAN/Tailscale; si se exponen fuera, ponerlos detrás de un proxy con auth o cerrar los puertos. `openrgb-server.service` escucha en `0.0.0.0` porque el pedido fue usar OpenRGB GUI desde la PC; si no se usa, cambiar a `127.0.0.1`.
 
+**Hardening P0 (revisión Arena):**
+- `manual_flag` ya no se lee de la config: ruta fija `MANUAL_FLAG = /opt/n174u-reactive/MANUAL` (directorio root-owned), creación con `O_NOFOLLOW`; `/api/manual` exige `enabled` booleano estricto.
+- `POST /api/*` exige `Content-Type: application/json`, valida `Origin` contra `Host`, rechaza bodies > 64 KiB y bodies que no sean objeto JSON.
+- `validate_config()` (en cada POST y al arrancar) valida tipos, rangos, finitud, colores, puntos crecientes, `strip.leds == zone_sizes[2]`, `rings.leds == zone_sizes[3]`, etc.; se guarda con `allow_nan=False`.
+- Escritura de config con `cfg_lock`, tempfile único, `fsync` y `os.replace`.
+- El socket SDK tiene dueño único (loop); el handler HTTP ya no lo cierra: cambiar de endpoint setea `reconnect_requested` y el loop reconecta.
+- Respuestas con CSP (`script-src 'self'`), `X-Content-Type-Options: nosniff` y `Referrer-Policy: no-referrer`.
+- `tests/test_p0.py`: validación (NaN/Inf/tipos/rangos), `manual_flag` ignorado, updates concurrentes y rollback.
+
 ## Configuración (config.json)
 
 | Sección | Claves | Notas |
 |---|---|---|
-| raíz | `poll_interval`, `fps`, `manual_flag` | muestreo (~1 s) y refresco de animación (~10 fps) |
+| raíz | `poll_interval`, `fps` | muestreo (~1 s) y refresco de animación (~10 fps) |
 | `heat_stops` | `[[temp, "RRGGBB"], …]` | paleta térmica (interpolación lineal RGB) |
 | `web` | `host`, `port` | WebUI embebida |
 | `openrgb` | `host`, `port`, `device_index`, `zone_sizes` | SDK server; `device_index: 2` es ASUS; `zone_sizes` = `[mainboard, header1, strip, rings]` = `[1, 0, 46, 16]` (debe coincidir con las zonas configuradas en OpenRGB) |

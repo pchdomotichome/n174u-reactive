@@ -12,6 +12,7 @@ WebUI + JSON API on web.host:web.port (default 0.0.0.0:8090).
 """
 import argparse
 import colorsys
+import copy
 import glob
 import http.server
 import json
@@ -24,6 +25,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -33,6 +35,171 @@ LOG = logging.getLogger("reactive")
 
 STRIP_EFFECTS = ("off", "static", "breathe", "rainbow", "wave", "comet", "visor")
 RING_EFFECTS = ("off", "static", "breathe", "rainbow")
+MANUAL_FLAG = "/opt/n174u-reactive/MANUAL"
+MAX_BODY_BYTES = 65536
+
+
+# ------------------------------------------------------------- validation ---
+def _v_num(v, name, lo=None, hi=None, integer=False):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError("%s debe ser numerico" % name)
+    if not math.isfinite(float(v)):
+        raise ValueError("%s debe ser finito" % name)
+    if integer:
+        if int(v) != v:
+            raise ValueError("%s debe ser entero" % name)
+        v = int(v)
+    else:
+        v = float(v)
+    if lo is not None and v < lo:
+        raise ValueError("%s fuera de rango (min %s)" % (name, lo))
+    if hi is not None and v > hi:
+        raise ValueError("%s fuera de rango (max %s)" % (name, hi))
+    return v
+
+
+def _v_bool(v, name):
+    if not isinstance(v, bool):
+        raise ValueError("%s debe ser booleano" % name)
+    return v
+
+
+def _v_color(v, name):
+    s = str(v).strip().lstrip("#").upper()
+    if len(s) != 6 or any(ch not in "0123456789ABCDEF" for ch in s):
+        raise ValueError("%s debe ser color RRGGBB" % name)
+    return s
+
+
+def _v_section(cfg, key):
+    v = cfg.get(key)
+    if not isinstance(v, dict):
+        raise ValueError("seccion %s debe ser objeto" % key)
+    return v
+
+
+def _v_points(points, name, tlo, thi, vlo, vhi, integer):
+    if not isinstance(points, list) or not (2 <= len(points) <= 16):
+        raise ValueError("%s debe tener entre 2 y 16 puntos" % name)
+    out = []
+    prev = None
+    for i, item in enumerate(points):
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ValueError("%s[%d] debe ser [x, y]" % (name, i))
+        x = _v_num(item[0], "%s[%d][0]" % (name, i), tlo, thi)
+        if prev is not None and x <= prev:
+            raise ValueError("%s debe tener temperaturas crecientes" % name)
+        prev = x
+        if integer:
+            y = _v_num(item[1], "%s[%d][1]" % (name, i), vlo, vhi, integer=True)
+        else:
+            y = _v_color(item[1], "%s[%d][1]" % (name, i))
+        out.append([x, y])
+    return out
+
+
+def validate_config(raw):
+    """Return a normalized deep copy of the config or raise ValueError."""
+    if not isinstance(raw, dict):
+        raise ValueError("config debe ser un objeto JSON")
+    cfg = copy.deepcopy(raw)
+    cfg.pop("manual_flag", None)  # fixed server-side path, never configurable
+
+    cfg["poll_interval"] = _v_num(cfg.get("poll_interval", 1.0), "poll_interval", 0.1, 60.0)
+    cfg["fps"] = _v_num(cfg.get("fps", 10), "fps", 1, 60, integer=True)
+    cfg["heat_stops"] = _v_points(cfg.get("heat_stops"), "heat_stops", -50, 200, 0, 255, integer=False)
+
+    w = _v_section(cfg, "web")
+    if not isinstance(w.get("host"), str) or not w["host"].strip() or len(w["host"]) > 255:
+        raise ValueError("web.host invalido")
+    w["port"] = _v_num(w.get("port", 8090), "web.port", 1, 65535, integer=True)
+
+    o = _v_section(cfg, "openrgb")
+    if not isinstance(o.get("host"), str) or not o["host"].strip() or len(o["host"]) > 255:
+        raise ValueError("openrgb.host invalido")
+    o["port"] = _v_num(o.get("port", 6742), "openrgb.port", 1, 65535, integer=True)
+    o["device_index"] = _v_num(o.get("device_index", 2), "openrgb.device_index", 0, 255, integer=True)
+    sizes = o.get("zone_sizes")
+    if not isinstance(sizes, list) or len(sizes) != 4:
+        raise ValueError("openrgb.zone_sizes debe ser la lista de 4 tamanos")
+    sizes = [_v_num(x, "openrgb.zone_sizes", 0, 500, integer=True) for x in sizes]
+    o["zone_sizes"] = sizes
+
+    e = _v_section(cfg, "effects")
+    if e.get("strip_idle") not in STRIP_EFFECTS or e.get("strip_active") not in STRIP_EFFECTS:
+        raise ValueError("efecto de tira invalido")
+    if e.get("rings_idle") not in RING_EFFECTS or e.get("rings_active") not in RING_EFFECTS:
+        raise ValueError("efecto de anillos invalido")
+    e["breathe_period_s"] = _v_num(e.get("breathe_period_s", 4.0), "effects.breathe_period_s", 0.2, 120)
+    e["rainbow_speed"] = _v_num(e.get("rainbow_speed", 0.35), "effects.rainbow_speed", 0.001, 10)
+    e["wave_speed"] = _v_num(e.get("wave_speed", 2.0), "effects.wave_speed", 0.0, 50)
+
+    g = _v_section(cfg, "gpu_leds")
+    g["enabled"] = _v_bool(g.get("enabled"), "gpu_leds.enabled")
+    g["free_vram_mb"] = _v_num(g.get("free_vram_mb", 1024), "gpu_leds.free_vram_mb", 0, 500000)
+    g["active_util_pct"] = _v_num(g.get("active_util_pct", 10), "gpu_leds.active_util_pct", 0, 100)
+    g["active_power_w"] = _v_num(g.get("active_power_w", 150), "gpu_leds.active_power_w", 0, 5000)
+    g["hold_active_s"] = _v_num(g.get("hold_active_s", 5), "gpu_leds.hold_active_s", 0, 3600)
+    g["free_color"] = _v_color(g.get("free_color"), "gpu_leds.free_color")
+    g["loaded_color"] = _v_color(g.get("loaded_color"), "gpu_leds.loaded_color")
+    g["active_brightness"] = _v_num(g.get("active_brightness", 1.0), "gpu_leds.active_brightness", 0, 1)
+
+    r = _v_section(cfg, "rings")
+    r["leds"] = _v_num(r.get("leds", 0), "rings.leds", 1, 500, integer=True)
+    r["brightness_idle"] = _v_num(r.get("brightness_idle", 0.22), "rings.brightness_idle", 0, 1)
+    r["brightness_active"] = _v_num(r.get("brightness_active", 0.9), "rings.brightness_active", 0, 1)
+    if r["leds"] != sizes[3]:
+        raise ValueError("rings.leds debe igualar openrgb.zone_sizes[3]")
+
+    s = _v_section(cfg, "strip")
+    s["leds"] = _v_num(s.get("leds", 0), "strip.leds", 1, 500, integer=True)
+    if s["leds"] != sizes[2]:
+        raise ValueError("strip.leds debe igualar openrgb.zone_sizes[2]")
+    segs = s.get("u_segments")
+    if not isinstance(segs, list) or len(segs) != 3:
+        raise ValueError("strip.u_segments debe ser [izq, frente, der]")
+    segs = [_v_num(x, "strip.u_segments", 0, 500, integer=True) for x in segs]
+    if sum(segs) != s["leds"]:
+        raise ValueError("strip.u_segments debe sumar strip.leds")
+    s["u_segments"] = segs
+    s["idle_brightness"] = _v_num(s.get("idle_brightness", 0.15), "strip.idle_brightness", 0, 1)
+    s["brightness_active"] = _v_num(s.get("brightness_active", 1.0), "strip.brightness_active", 0, 1)
+    s["sweep_speed_leds_s"] = _v_num(s.get("sweep_speed_leds_s", 35), "strip.sweep_speed_leds_s", 0.1, 500)
+    s["trail_len"] = _v_num(s.get("trail_len", 22), "strip.trail_len", 1, 200, integer=True)
+
+    f = _v_section(cfg, "fans")
+    f["enabled"] = _v_bool(f.get("enabled"), "fans.enabled")
+    f["case_pwm"] = _v_num(f.get("case_pwm", 6), "fans.case_pwm", 1, 7, integer=True)
+    f["cpu_pwm"] = _v_num(f.get("cpu_pwm", 2), "fans.cpu_pwm", 1, 7, integer=True)
+    if f["case_pwm"] == f["cpu_pwm"]:
+        raise ValueError("fans.case_pwm y fans.cpu_pwm no pueden ser iguales")
+    f["curve"] = _v_points(f.get("curve"), "fans.curve", -20, 150, 0, 255, integer=True)
+    f["pwm_deadband"] = _v_num(f.get("pwm_deadband", 4), "fans.pwm_deadband", 0, 255, integer=True)
+    f["smooth_fall_c_per_s"] = _v_num(f.get("smooth_fall_c_per_s", 1.5), "fans.smooth_fall_c_per_s", 0.01, 100)
+    cb = _v_section(f, "cpu_boost")
+    cb["enabled"] = _v_bool(cb.get("enabled"), "fans.cpu_boost.enabled")
+    cb["gpu_temp_c"] = _v_num(cb.get("gpu_temp_c", 60), "fans.cpu_boost.gpu_temp_c", -20, 150)
+
+    json.dumps(cfg, allow_nan=False)  # final guard: no NaN/Inf anywhere
+    return cfg
+
+
+def save_config_file(path, cfg):
+    d = os.path.dirname(os.path.abspath(path)) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(cfg, f, indent=2, allow_nan=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # ------------------------------------------------------------------ colors ---
@@ -227,6 +394,8 @@ class OpenRGBClient:
                 raise ConnectionError("socket cerrado")
 
     def send_leds(self, dev_id, colors):
+        if self.sock is None:
+            raise ConnectionError("socket cerrado")
         n = len(colors)
         body = struct.pack("<H", n) + b"".join(
             struct.pack("<BBBx", r & 255, g & 255, b & 255) for r, g, b in colors)
@@ -235,6 +404,8 @@ class OpenRGBClient:
 
     def set_custom_mode(self, dev_id):
         """NET_PACKET_ID_RGBCONTROLLER_SETCUSTOMMODE: server picks Direct/Custom/Static(per-LED)."""
+        if self.sock is None:
+            raise ConnectionError("socket cerrado")
         self.sock.sendall(self._header(dev_id, 1100))
 
 
@@ -247,6 +418,11 @@ class GpuLedWorker(threading.Thread):
         self.host, self.port = host, port
         self.cond = threading.Condition()
         self.pending = []
+
+    def update_endpoint(self, host, port):
+        with self.cond:
+            self.host, self.port = host, port
+            self.cond.notify()
 
     def set_color(self, idx, hexcolor):
         with self.cond:
@@ -261,7 +437,8 @@ class GpuLedWorker(threading.Thread):
                 while not self.pending:
                     self.cond.wait()
                 idx, color = self.pending.pop(0)
-            cmd = ["/usr/local/bin/openrgb", "--client", "%s:%d" % (self.host, self.port),
+                host, port = self.host, self.port
+            cmd = ["/usr/local/bin/openrgb", "--client", "%s:%d" % (host, port),
                    "-d", str(idx), "-m", "Static", "-c", color]
             try:
                 subprocess.run(cmd, env=env, stdout=subprocess.DEVNULL,
@@ -275,6 +452,8 @@ class Reactive:
     def __init__(self, cfg, cfg_path="/opt/n174u-reactive/config.json"):
         self.cfg = cfg
         self.cfg_path = cfg_path
+        self.cfg_lock = threading.RLock()
+        self.reconnect_requested = False
         self.running = True
         self.started_at = time.monotonic()
         self.anim_origin = time.monotonic()
@@ -299,7 +478,7 @@ class Reactive:
 
         self.glow = 0.0
         self.prev_t = time.monotonic()
-        self.manual_flag = cfg.get("manual_flag", "/opt/n174u-reactive/MANUAL")
+        self.manual_flag = MANUAL_FLAG
         self.manual = os.path.exists(self.manual_flag)
         strip_leds = int(cfg.get("strip", {}).get("leds", 46))
         self.preview_strip = ["000000"] * max(1, strip_leds)
@@ -308,89 +487,57 @@ class Reactive:
 
     # --- config -------------------------------------------------------------
     def get_config(self):
-        return json.loads(json.dumps(self.cfg))
+        with self.cfg_lock:
+            return json.loads(json.dumps(self.cfg))
 
     def update_config(self, new):
-        if not isinstance(new, dict):
-            return False, "config debe ser un objeto JSON"
-        required = ("heat_stops", "openrgb", "gpu_leds", "rings", "strip", "fans", "effects")
-        for k in required:
-            if k not in new:
-                return False, "falta seccion: %s" % k
         try:
-            eff = new["effects"]
-            if eff.get("strip_idle") not in STRIP_EFFECTS or eff.get("strip_active") not in STRIP_EFFECTS:
-                return False, "efecto de tira invalido"
-            if eff.get("rings_idle") not in RING_EFFECTS or eff.get("rings_active") not in RING_EFFECTS:
-                return False, "efecto de anillos invalido"
-            if len(new["heat_stops"]) < 2:
-                return False, "heat_stops necesita al menos 2 puntos"
-            for temp, color in new["heat_stops"]:
-                float(temp)
-                hex_to_rgb(color)
-            if len(new["fans"].get("curve", [])) < 2:
-                return False, "fans.curve necesita al menos 2 puntos"
-            for temp, pwm in new["fans"]["curve"]:
-                float(temp)
-                pwm = int(pwm)
-                if not 0 <= pwm <= 255:
-                    return False, "pwm fuera de rango (0-255)"
-            sizes = new["openrgb"].get("zone_sizes")
-            if (not isinstance(sizes, list) or len(sizes) != 4
-                    or not all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in sizes)):
-                return False, "openrgb.zone_sizes debe ser [mainboard, header1, strip, rings] de enteros >= 0"
-            scfg = new.get("strip", {})
-            strip_leds = int(scfg.get("leds", 0))
-            if strip_leds < 1 or strip_leds != sizes[2]:
-                return False, "strip.leds debe ser >=1 e igual a openrgb.zone_sizes[2]"
-            segs = scfg.get("u_segments")
-            if segs is not None:
-                if (not isinstance(segs, list) or len(segs) != 3
-                        or any(int(x) < 0 for x in segs)
-                        or sum(int(x) for x in segs) != strip_leds):
-                    return False, "strip.u_segments debe ser [izq, frente, der] y sumar strip.leds"
-            rings_leds = int(new.get("rings", {}).get("leds", 0))
-            if rings_leds < 1 or rings_leds != sizes[3]:
-                return False, "rings.leds debe ser >=1 e igual a openrgb.zone_sizes[3]"
-            # numeric sanity
-            for key in ("poll_interval", "fps"):
-                if key in new:
-                    float(new[key])
-            json.dumps(new)
-        except (ValueError, TypeError, KeyError) as e:
-            return False, "config invalida: %s" % e
+            cfg = validate_config(new)
+        except ValueError as e:
+            return False, str(e)
 
-        old = self.cfg
-        try:
-            tmp = self.cfg_path + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(new, f, indent=2)
-                f.write("\n")
-            os.replace(tmp, self.cfg_path)
-        except OSError as e:
-            return False, "no pude guardar %s: %s" % (self.cfg_path, e)
+        with self.cfg_lock:
+            old = self.cfg
+            try:
+                save_config_file(self.cfg_path, cfg)
+            except OSError as e:
+                return False, "no pude guardar %s: %s" % (self.cfg_path, e)
+            self.cfg = cfg
 
-        self.cfg = new
-        self.manual_flag = new.get("manual_flag", self.manual_flag)
         old_or = old.get("openrgb", {})
-        new_or = new.get("openrgb", {})
-        if (old_or.get("host"), old_or.get("port")) != (new_or.get("host"), new_or.get("port")):
-            self.orclient.close()
-            self.or_connected = False
-            self.last_connected = 0.0
-            LOG.info("OpenRGB endpoint cambio, reconectando")
+        new_or = cfg.get("openrgb", {})
+        if ((old_or.get("host"), old_or.get("port"), old_or.get("device_index"))
+                != (new_or.get("host"), new_or.get("port"), new_or.get("device_index"))):
+            # The socket is owned by the loop thread: only flag a reconnect here.
+            self.reconnect_requested = True
+            self.gpu_worker.update_endpoint(new_or["host"], int(new_or["port"]))
+            LOG.info("OpenRGB endpoint cambio: reconexion pedida al loop")
         return True, None
 
     # --- OpenRGB connection -------------------------------------------------
     def _ensure_or(self, now):
+        orcfg = self.cfg["openrgb"]
+        host, port = orcfg["host"], int(orcfg["port"])
+        if self.reconnect_requested:
+            with self.cfg_lock:
+                self.reconnect_requested = False
+            self.orclient.close()
+            self.or_connected = False
+            self.last_connected = 0.0
         if self.or_connected:
-            return
+            if (self.orclient.host, self.orclient.port) != (host, port):
+                self.orclient.close()
+                self.or_connected = False
+                self.last_connected = 0.0
+            else:
+                return
         if now - self.last_connected < 2.0:
             return
         self.last_connected = now
+        self.orclient.host, self.orclient.port = host, port
         try:
             ids = self.orclient.connect()
-            dev_index = self.cfg["openrgb"].get("device_index", 2)
+            dev_index = int(orcfg.get("device_index", 2))
             if dev_index >= len(ids):
                 raise RuntimeError("device index %s fuera de rango (%s)" % (dev_index, ids))
             self.or_dev_id = ids[dev_index]
@@ -594,7 +741,7 @@ class Reactive:
             self.orclient.drain()
             self.orclient.send_leds(self.or_dev_id, colors)
             self.last_frame_ts = now
-        except (OSError, ConnectionError) as e:
+        except (OSError, ConnectionError, AttributeError) as e:
             LOG.warning("OpenRGB envio fallo: %s", e)
             self.orclient.close()
             self.or_connected = False
@@ -632,6 +779,7 @@ class Reactive:
         if self.nct is None:
             self.nct = find_hwmon("nct6799")
 
+        new_state = dict(self.gpu_state)
         for g in self.gpus:
             idx = g["index"]
             busy = (g["util"] >= gcfg.get("active_util_pct", 10.0)
@@ -648,26 +796,32 @@ class Reactive:
             if self.gpu_state.get(idx) != st:
                 LOG.info("GPU%s estado %s -> %s (vram=%.0fMB util=%.0f%% %.0fW %.0fC)",
                          idx, self.gpu_state.get(idx), st, g["vram_mb"], g["util"], g["power_w"], g["temp"])
-            self.gpu_state[idx] = st
+            new_state[idx] = st
+        self.gpu_state = new_state
 
     def get_state(self):
         cfg = self.cfg
         nct = self.nct
+        gpus_snapshot = list(self.gpus)
+        gpu_state = self.gpu_state
+        gpu_led = dict(self.gpu_led_last)
+        preview_strip = list(self.preview_strip)
+        preview_rings = self.preview_rings
         def sysnum(name):
             return read_int(os.path.join(nct, name)) if nct else None
         case_num = cfg["fans"].get("case_pwm", 6)
         cpu_num = cfg["fans"].get("cpu_pwm", 2)
         gpus = []
-        for g in self.gpus:
+        for g in gpus_snapshot:
             idx = g["index"]
             gpus.append({
                 "index": idx,
-                "state": self.gpu_state.get(idx, "unknown"),
-                "led": self.gpu_led_last.get(idx, "000000"),
+                "state": gpu_state.get(idx, "unknown"),
+                "led": gpu_led.get(idx, "000000"),
                 "temp": g["temp"], "util": g["util"],
                 "power_w": g["power_w"], "vram_mb": g["vram_mb"],
             })
-        temps = [g["temp"] for g in self.gpus]
+        temps = [g["temp"] for g in gpus_snapshot]
         if self.cpu_temp is not None:
             temps.append(self.cpu_temp)
         return {
@@ -687,8 +841,8 @@ class Reactive:
             },
             "lighting": {
                 "glow": round(self.glow, 3),
-                "strip": self.preview_strip,
-                "rings": self.preview_rings,
+                "strip": preview_strip,
+                "rings": preview_rings,
                 "or_connected": self.or_connected,
                 "last_frame_age_s": round(time.monotonic() - self.last_frame_ts, 2) if self.last_frame_ts else None,
             },
@@ -701,10 +855,12 @@ class Reactive:
         next_poll = 0.0
         next_frame = 0.0
         next_status = 0.0
-        frame_dt = 1.0 / max(1.0, float(cfg.get("fps", 10)))
         self.prev_t = time.monotonic()
         while self.running:
             now = time.monotonic()
+            cfg = self.cfg  # hot-reloaded snapshot
+            poll_s = max(0.1, float(cfg.get("poll_interval", 1.0)))
+            frame_dt = 1.0 / max(1.0, float(cfg.get("fps", 10)))
             self._ensure_or(now)
             manual_now = os.path.exists(self.manual_flag)
             if manual_now != self.manual:
@@ -715,7 +871,7 @@ class Reactive:
                     LOG.info("modo manual OFF: reanudo LEDs reactivos")
                     self.gpu_led_last.clear()
             if now >= next_poll:
-                next_poll = now + float(cfg.get("poll_interval", 1.0))
+                next_poll = now + poll_s
                 self.poll_sensors(now)
                 if not self.manual:
                     self.update_gpu_leds(now)
@@ -748,12 +904,22 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    SECURITY_HEADERS = (
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+        ("Content-Security-Policy",
+         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+         "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"),
+    )
+
     def _send_json(self, obj, code=200):
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in self.SECURITY_HEADERS:
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -779,6 +945,8 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in self.SECURITY_HEADERS:
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -798,14 +966,48 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
-    def do_POST(self):
-        p = urllib.parse.urlparse(self.path).path
+    def _read_json_body(self):
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            self._send_json({"ok": False, "error": "Content-Type debe ser application/json"}, 415)
+            return None
+        origin = self.headers.get("Origin")
+        if origin:
+            if urllib.parse.urlparse(origin).netloc != (self.headers.get("Host") or ""):
+                self._send_json({"ok": False, "error": "Origin no permitido"}, 403)
+                return None
         try:
             length = int(self.headers.get("Content-Length", "0") or 0)
-            raw = self.rfile.read(length) if length else b""
-            body = json.loads(raw) if raw else {}
-        except (ValueError, json.JSONDecodeError):
+        except ValueError:
+            self._send_json({"ok": False, "error": "Content-Length invalido"}, 400)
+            return None
+        if length <= 0:
+            self._send_json({"ok": False, "error": "body requerido"}, 400)
+            return None
+        if length > MAX_BODY_BYTES:
+            self._send_json({"ok": False, "error": "body demasiado grande"}, 413)
+            return None
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            self._send_json({"ok": False, "error": "body incompleto"}, 400)
+            return None
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
             self._send_json({"ok": False, "error": "JSON invalido"}, 400)
+            return None
+        if not isinstance(body, dict):
+            self._send_json({"ok": False, "error": "body debe ser un objeto JSON"}, 400)
+            return None
+        return body
+
+    def do_POST(self):
+        p = urllib.parse.urlparse(self.path).path
+        if p not in ("/api/config", "/api/manual"):
+            self.send_error(404)
+            return
+        body = self._read_json_body()
+        if body is None:
             return
         if p == "/api/config":
             ok, err = self.daemon.update_config(body)
@@ -814,13 +1016,18 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
             else:
                 self._send_json({"ok": False, "error": err}, 400)
         elif p == "/api/manual":
-            enabled = bool(body.get("enabled"))
+            if not isinstance(body.get("enabled"), bool):
+                self._send_json({"ok": False, "error": "enabled debe ser booleano"}, 400)
+                return
+            enabled = body["enabled"]
+            flag_path = self.daemon.manual_flag
             try:
                 if enabled:
-                    Path(self.daemon.manual_flag).touch()
+                    fd = os.open(flag_path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o644)
+                    os.close(fd)
                 else:
                     try:
-                        os.unlink(self.daemon.manual_flag)
+                        os.unlink(flag_path)
                     except FileNotFoundError:
                         pass
             except OSError as e:
@@ -828,8 +1035,6 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
                 return
             self.daemon.manual = enabled
             self._send_json({"ok": True, "manual": enabled})
-        else:
-            self.send_error(404)
 
 
 def start_web(daemon, web_dir):
@@ -855,7 +1060,12 @@ def main():
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     with open(args.config) as f:
-        cfg = json.load(f)
+        raw_cfg = json.load(f)
+    try:
+        cfg = validate_config(raw_cfg)
+    except ValueError as e:
+        LOG.error("config invalida en %s: %s", args.config, e)
+        return 1
 
     daemon = Reactive(cfg, cfg_path=args.config)
     web_dir = os.path.join(os.path.dirname(os.path.abspath(args.config)), "web")

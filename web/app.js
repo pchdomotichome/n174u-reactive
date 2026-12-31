@@ -204,7 +204,7 @@ function populateForms() {
   $("connInfo").textContent =
     `OpenRGB SDK ${cfg.openrgb.host}:${cfg.openrgb.port} · device ${cfg.openrgb.device_index}` +
     ` · zonas ${JSON.stringify(cfg.openrgb.zone_sizes || [])}` +
-    ` · Web ${cfg.web.host}:${cfg.web.port} · manual_flag=${cfg.manual_flag}`;
+    ` · Web ${cfg.web.host}:${cfg.web.port}`;
   updateEffectHints();
   loadingForms = false;
   setDirty(false);

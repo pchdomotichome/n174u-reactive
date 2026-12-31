@@ -1,7 +1,6 @@
 {
   "poll_interval": 1.0,
   "fps": 10,
-  "manual_flag": "/opt/n174u-reactive/MANUAL",
   "heat_stops": [[45, "00B4FF"], [55, "00E0A0"], [62, "7CFF3A"], [70, "FFD000"], [78, "FF7A00"], [85, "FF0000"]],
   "web": {"host": "0.0.0.0", "port": 8090},
   "openrgb": {
