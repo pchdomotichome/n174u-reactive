@@ -746,6 +746,7 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
             ".css": "text/css; charset=utf-8",
             ".js": "application/javascript; charset=utf-8",
             ".svg": "image/svg+xml",
+            ".png": "image/png",
             ".json": "application/json",
         }.get(os.path.splitext(path)[1], "application/octet-stream")
         with open(path, "rb") as f:
@@ -761,7 +762,7 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
         p = urllib.parse.urlparse(self.path).path
         if p == "/":
             self._send_file("index.html")
-        elif p in ("/index.html", "/style.css", "/app.js"):
+        elif p in ("/index.html", "/style.css", "/app.js", "/zotac-mask.png"):
             self._send_file(p.lstrip("/"))
         elif p == "/favicon.ico":
             self.send_response(204)

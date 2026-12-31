@@ -84,6 +84,7 @@ El daemon escribe la config de forma atómica en `/opt/n174u-reactive/config.jso
 - Pestañas: **Panel** (estado en vivo, preview de LEDs y fans), **Efectos**, **Ventilación**, **GPU & General**. Guardar cambios escribe el JSON y se aplica en caliente (los cambios de endpoint OpenRGB reconectan; los de `web.*` requieren reiniciar).
 - **Modo manual**: botón en el header o `touch /opt/n174u-reactive/MANUAL` → pausa LEDs reactivos (los fans siguen). `rm /opt/n174u-reactive/MANUAL` para reanudar.
 - Preview de la tira: se arma un `linear-gradient` con los 120 colores que el daemon está por mandar; anillos con `border-color` + glow.
+- Preview de las Zotac: `web/zotac-mask.png` es la silueta del área LED (`ZOTAC GAMING` + emblema + líneas, extraída de una foto propia de la RTX 3090 Trinity) usada como `mask` CSS; cada GPU muestra su color LED real con glow (y un pulso suave cuando está activa).
 
 ### API
 

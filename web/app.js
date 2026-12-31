@@ -358,6 +358,25 @@ function renderLighting(state) {
     el.style.borderColor = `#${ring}`;
     el.style.boxShadow = `0 0 16px ${hexToRgba(ring, 0.65)}`;
   });
+
+  const logos = $("gpuLogos");
+  if (logos) {
+    const gpus = state.gpus || [];
+    logos.innerHTML = gpus.map(g => {
+      const led = g.led || "000000";
+      const isOff = !parseInt(led, 16);
+      const color = isOff ? "#1a2330" : "#" + led;
+      const glow = isOff ? "transparent" : hexToRgba(led, 0.55);
+      const active = g.state === "active" ? " active" : "";
+      return `<div class="zotac-item">
+        <div class="zotac-plate"><div class="zotac-logo${active}" style="--led:${color};--led-glow:${glow}"></div></div>
+        <div class="zotac-label mono">GPU${g.index} · ${GPU_SLOTS[g.index] || ""} · ${led}</div>
+      </div>`;
+    }).join("");
+    const hint = $("gpuLedHint");
+    if (hint) hint.textContent = gpus.map(g => `GPU${g.index} ${g.state} #${g.led || "000000"}`).join(" · ");
+  }
+
   $("lightHint").textContent = state.manual ? "manual · LEDs pausados" : (l.or_connected ? "reactivo · en vivo" : "OpenRGB desconectado");
 }
 

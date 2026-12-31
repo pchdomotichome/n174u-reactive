@@ -171,6 +171,28 @@ main{max-width:1260px;margin:0 auto;padding:20px 22px 90px}
   box-shadow:0 0 12px rgba(0,0,0,.5);
   transition:border-color .15s linear, box-shadow .15s linear;
 }
+.gpu-logos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.zotac-item{display:flex;flex-direction:column;gap:5px;min-width:0}
+.zotac-plate{
+  position:relative;padding:12px 14px;border-radius:var(--radius-sm);
+  background:linear-gradient(180deg,#0c1119,#070a10);
+  border:1px solid var(--line-subtle);overflow:hidden;
+}
+.zotac-logo{
+  width:100%;aspect-ratio:528/72;
+  background-color:var(--led,#1a2330);
+  -webkit-mask:url(/zotac-mask.png) center/contain no-repeat;
+  mask:url(/zotac-mask.png) center/contain no-repeat;
+  filter:drop-shadow(0 0 7px var(--led-glow,transparent));
+  transition:background-color .25s linear;
+}
+.zotac-logo.active{animation:zlogo-pulse 2.4s ease-in-out infinite}
+@keyframes zlogo-pulse{
+  0%,100%{filter:drop-shadow(0 0 5px var(--led-glow,transparent))}
+  50%{filter:drop-shadow(0 0 15px var(--led-glow,transparent))}
+}
+.zotac-label{font-size:10px;color:var(--dim);text-align:center}
+@media (max-width:640px){.gpu-logos{grid-template-columns:1fr}}
 
 /* side panels */
 .tmax-wrap{display:flex;align-items:baseline;gap:10px;margin-bottom:12px}
