@@ -178,10 +178,14 @@ main{max-width:1260px;margin:0 auto;padding:20px 22px 90px}
 }
 .rings{display:flex;gap:14px;align-items:center;justify-content:flex-start;padding:4px 2px}
 .ring-dot{
-  width:44px;height:44px;border-radius:50%;
-  border:6px solid #000;background:transparent;
+  position:relative;width:46px;height:46px;border-radius:50%;
+  background:#080c12;
   box-shadow:0 0 12px rgba(0,0,0,.5);
-  transition:border-color .15s linear, box-shadow .15s linear;
+  transition:box-shadow .15s linear;
+}
+.ring-dot::after{
+  content:"";position:absolute;inset:10px;border-radius:50%;
+  background:var(--panel);
 }
 .gpu-logos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .zotac-item{display:flex;flex-direction:column;gap:5px;min-width:0}

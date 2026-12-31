@@ -28,7 +28,7 @@ def make_reactive():
     r.phase_move = 0.0
     r.glow = 1.0
     r.preview_strip = ["000000"] * int(cfg["strip"]["leds"])
-    r.preview_rings = "000000"
+    r.preview_rings = ["000000"] * int(cfg["rings"]["leds"])
     return r
 
 
@@ -62,10 +62,22 @@ class LogicTest(unittest.TestCase):
             self.assertTrue(any(max(c) > 0 for c in out), fx)
         off = r._effect_strip("off", 1.3, 55.0, True, 1.0, n)
         self.assertTrue(all(c == (0, 0, 0) for c in off))
-        for fx in ("static", "breathe", "rainbow"):
-            c = r._effect_ring(fx, 1.3, 55.0, 0.8)
-            self.assertTrue(max(c) > 0, fx)
-        self.assertEqual(r._effect_ring("off", 1.3, 55.0, 0.8), (0, 0, 0))
+        for fx in ("static", "breathe", "rainbow", "wave", "comet"):
+            c = r._effect_ring(fx, 1.3, 55.0, 0.8, 16)
+            self.assertEqual(len(c), 16, fx)
+            self.assertTrue(any(max(x) > 0 for x in c), fx)
+        off_ring = r._effect_ring("off", 1.3, 55.0, 0.8, 16)
+        self.assertTrue(all(x == (0, 0, 0) for x in off_ring))
+        rb = r._effect_ring("rainbow", 1.3, 55.0, 1.0, 16)
+        self.assertGreater(len(set(rb)), 4)
+
+    def test_ring_comet_moves(self):
+        r = make_reactive()
+        r.phase_move = 0.0
+        a = r._effect_ring("comet", 0.0, 55.0, 1.0, 16)
+        r.phase_move = 5.0
+        b = r._effect_ring("comet", 0.0, 55.0, 1.0, 16)
+        self.assertNotEqual(a, b)
 
     def test_comet_moves(self):
         r = make_reactive()
@@ -77,14 +89,14 @@ class LogicTest(unittest.TestCase):
 
     def test_frame_colors(self):
         r = make_reactive()
-        colors, ring = r.frame_colors(1.0, 0.1)
+        colors, ring_colors_now = r.frame_colors(1.0, 0.1)
         sizes = r.cfg["openrgb"]["zone_sizes"]
         sl, rl = int(r.cfg["strip"]["leds"]), int(r.cfg["rings"]["leds"])
         self.assertEqual(len(colors), sum(sizes))
         self.assertEqual(sizes[2], sl)
         self.assertEqual(sizes[3], rl)
         self.assertEqual(len(r.preview_strip), sl)
-        self.assertEqual(r.preview_rings, mod.rgb_to_hex(ring))
+        self.assertEqual(r.preview_rings, [mod.rgb_to_hex(c) for c in ring_colors_now])
         # leading zones (mainboard + unused header 1) stay black
         start = sizes[0] + sizes[1]
         self.assertTrue(all(c == (0, 0, 0) for c in colors[:start]))
@@ -93,7 +105,7 @@ class LogicTest(unittest.TestCase):
         self.assertTrue(any(max(c) > 0 for c in strip_colors))
         ring_colors = colors[start + sl:]
         self.assertEqual(len(ring_colors), rl)
-        self.assertTrue(all(c == ring for c in ring_colors))
+        self.assertEqual(ring_colors, ring_colors_now)
 
 
 if __name__ == "__main__":

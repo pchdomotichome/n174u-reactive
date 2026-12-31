@@ -15,7 +15,7 @@ El estado de las GPUs y las temperaturas deciden la velocidad de los ventiladore
 | Fan CPU (Assassin IV ×2) | `CPU_FAN` → nct6799 `pwm2` | Auto BIOS en reposo; **full 255** mientras haya GPU activa o > umbral de temperatura GPU; al volver, `enable=5` (auto) |
 
 Efectos disponibles en tira: `off`, `static`, `breathe`, `rainbow`, `wave`, `comet`, `visor`.
-Efectos disponibles en anillos: `off`, `static`, `breathe`, `rainbow`.
+Efectos disponibles en anillos: `off`, `static`, `breathe`, `rainbow`, `wave`, `comet` (por LED, 16 LEDs por anillo; los 4 anillos muestran el mismo efecto en espejo).
 Ver [docs/EFFECTS.md](docs/EFFECTS.md) para el detalle y las ideas tomadas de los plugins de OpenRGB.
 
 ## Requisitos
@@ -84,7 +84,7 @@ El daemon escribe la config de forma atómica en `/opt/n174u-reactive/config.jso
 - Pestañas: **Panel** (perfiles, estado en vivo, preview de LEDs y fans), **Efectos**, **Ventilación**, **GPU & General**. Guardar cambios escribe el JSON y se aplica en caliente (los cambios de endpoint OpenRGB reconectan; los de `web.*` requieren reiniciar).
 - **Perfiles** (card en Panel): elegir/aplicar, guardar la config actual con un nombre (letras, números, espacio, `-` o `_`, máx. 40) y eliminar. Los perfiles se guardan validados en `/opt/n174u-reactive/profiles/<nombre>.json`; aplicar uno usa la misma escritura atómica/validación de `update_config`.
 - **Modo manual**: botón en el header o `touch /opt/n174u-reactive/MANUAL` → pausa LEDs reactivos (los fans siguen). `rm /opt/n174u-reactive/MANUAL` para reanudar.
-- Preview de la tira: dibuja la **U vista desde arriba** con los 3 tramos (`strip.u_segments`): lateral izquierdo (arranque trasero → frente), frente (izq → der), lateral derecho (frente → trasera); anillos con `border-color` + glow.
+- Preview de la tira: dibuja la **U vista desde arriba** con los 3 tramos (`strip.u_segments`): lateral izquierdo (arranque trasero → frente), frente (izq → der), lateral derecho (frente → trasera). Los 4 anillos se dibujan como **círculos segmentados** (conic-gradient con los 16 colores reales de cada anillo) + glow.
 - Preview de las Zotac: `web/zotac-mask.png` es la silueta del área LED (`ZOTAC GAMING` + emblema + líneas, extraída de una foto propia de la RTX 3090 Trinity) usada como `mask` CSS; cada GPU muestra su color LED real con glow (y un pulso suave cuando está activa).
 
 ### API

@@ -13,7 +13,9 @@ const RING_EFFECTS = [
   ["off", "off — apagado"],
   ["static", "static — color térmico fijo"],
   ["breathe", "breathe — respiración"],
-  ["rainbow", "rainbow — arcoíris"],
+  ["rainbow", "rainbow — arcoíris girando"],
+  ["wave", "wave — onda alrededor del anillo"],
+  ["comet", "comet — cometa circular"],
 ];
 const GPU_SLOTS = {0: "PCI_2", 1: "PCI_1"};
 const STATE_LABELS = {free: "LIBRE", loaded: "MODELO CARGADO", active: "ACTIVA", unknown: "—"};
@@ -446,10 +448,22 @@ function renderLighting(state) {
     $("stripFront").style.background = grad(L, F, "to right");
     $("stripRight").style.background = grad(L + F, R, "to top");
   }
-  const ring = safeHex(l.rings);
+  const ringColors = (Array.isArray(l.rings) ? l.rings : [l.rings]).map(c => safeHex(c));
+  const nring = Math.max(1, ringColors.length);
+  const rstep = 360 / nring;
+  const ringStops = ringColors.map((c, i) =>
+    `#${c} ${(i * rstep).toFixed(2)}deg ${((i + 1) * rstep).toFixed(2)}deg`);
+  const ringBg = `conic-gradient(from 0deg, ${ringStops.join(",")})`;
+  let rr = 0, gg = 0, bb = 0;
+  ringColors.forEach(c => {
+    rr += parseInt(c.slice(0, 2), 16);
+    gg += parseInt(c.slice(2, 4), 16);
+    bb += parseInt(c.slice(4, 6), 16);
+  });
+  const ringGlow = `rgba(${Math.round(rr / nring)},${Math.round(gg / nring)},${Math.round(bb / nring)},0.55)`;
   document.querySelectorAll("#ringsPreview .ring-dot").forEach(el => {
-    el.style.borderColor = `#${ring}`;
-    el.style.boxShadow = `0 0 16px ${hexToRgba(ring, 0.65)}`;
+    el.style.background = ringBg;
+    el.style.boxShadow = `0 0 10px ${ringGlow}`;
   });
 
   const logos = $("gpuLogos");

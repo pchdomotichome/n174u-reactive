@@ -21,12 +21,14 @@ Un efecto puede ser distinto para idle y activo en cada zona (config `effects.st
 | `off` | tira, anillos | Apagado | — |
 | `static` | tira, anillos | Color térmico plano × brillo | *Static* / *Fill* del Effects Plugin; *Hardware Sync* |
 | `breathe` | tira, anillos | Respiración senoidal del color térmico (`breathe_period_s`) | *Breathing* del Effects Plugin |
-| `rainbow` | tira, anillos | Arcoíris HSV: en tira gradiente espacial + desplazamiento temporal (`rainbow_speed`); en anillos tono ciclando | *Rainbow Wave* / *Spectrum Cycling* |
-| `wave` | tira | Onda de brillo sobre el color térmico que viaja a lo largo de la tira (`wave_speed`) | *Gradient Wave* / *Wavy* |
-| `comet` | tira | Cabeza brillante con cola exponencial (`trail_len`) que rebota en los extremos; `sweep_speed_leds_s`; si **las dos GPUs** están activas salen dos cometas desde extremos opuestos; núcleo mezclado con blanco | *Comet* / *Marquee* |
+| `rainbow` | tira, anillos | Arcoíris HSV: gradiente espacial de 120 colores en tira (46 LEDs, rota con `rainbow_speed`); en anillos, 16 LEDs en gradiente que rota alrededor del anillo | *Rainbow Wave* / *Spectrum Cycling* |
+| `wave` | tira, anillos | Onda de brillo sobre el color térmico que viaja por la tira (46 LEDs) o alrededor del anillo (2 ciclos en 16 LEDs) (`wave_speed`) | *Gradient Wave* / *Wavy* |
+| `comet` | tira, anillos | Cabeza brillante con cola exponencial (`trail_len`) que rebota en los extremos de la tira (doble si las 2 GPUs activas) o **rota en círculo** por el anillo (`sweep_speed_leds_s`, cola máx. 8 LEDs en el anillo); núcleo blanco | *Comet* / *Marquee* |
 | `visor` | tira | Barra rebotando tipo KITT: cola corta (≤8 LEDs) y más rápida que comet | *Visor* / *BouncingBall* |
 
 Los efectos `static`, `breathe`, `wave`, `comet` y `visor` usan la **paleta térmica** como color base (efecto tipo *Hardware Sync*: a mayor temperatura, el color avanza cian → verde → amarillo → naranja → rojo). `rainbow` es el único que ignora la paleta.
+
+**Anillos (16 LEDs por anillo, 4 en espejo):** los efectos se calculan por LED y se envían en el stream que el hub replica a los 4 anillos; la WebUI los muestra como 4 círculos segmentados (conic-gradient) con los 16 colores reales.
 
 ## Geometría de la tira (U)
 
@@ -71,15 +73,14 @@ Las Zotac sólo tienen una zona y modos tipo Static/Breath/… (sin Direct por L
 - **Effects Plugin — Direct Mode y límites del hardware**: el plugin requiere Direct Mode y recomienda no tener dos fuentes (dos efectos) sobre la misma zona. Nuestro daemon es la única fuente; por eso existe el **modo manual** que pausa el envío de frames antes de conectar OpenRGB GUI/CLI.
 - **Hardware Sync Plugin — sensores → color**: `Tmax`, `CPU Tctl` y la paleta `heat_stops` actúan como "hardware sync" simple; además se agrega la señal de actividad (util/VRAM) en vez de sólo temperatura.
 - **Visual Map Plugin — mapa visual de LEDs**: la WebUI muestra una previsualización en vivo de la tira dibujada en **U** (tres tramos con sus colores reales) y de los 4 anillos, equivalente a un "LED map" para ver qué está pasando sin mirar el gabinete.
-- **HTTP Hook Plugin**: control por HTTP sin SDK. En lugar de profiles de OpenRGB se expone una API JSON propia (`/api/state`, `/api/config`, `/api/manual`) que usa la WebUI.
+- **HTTP Hook Plugin**: control por HTTP sin SDK. En lugar de profiles de OpenRGB se expone una API JSON propia (`/api/state`, `/api/config`, `/api/manual`, `/api/profiles/...`) que usa la WebUI.
 - **Scheduler Plugin**: idea futura de perfiles horarios (p.ej. LEDs más tenues de noche). No implementado.
 
 ## Ideas no implementadas (posibles extensiones)
 
 - **Ambilight** (espejar pantalla) y **Audio Visualizer**: requieren captura de pantalla/audio; no están en el scope de este host headless.
 - **Shaders / GLSL**: descartado por costo de cómputo y dependencias gráficas en el host.
-- **Efectos por LED en anillos**: hoy los anillos usan un color único (el hub repite el mismo stream en los 4). Como cada anillo tiene 16 LEDs, se podría hacer que `rainbow`/`comet` recorran el anillo y reflejarlo en el preview (4 círculos segmentados).
-- **Perfiles**: guardar/cargar presets de efectos (WebUI: agregar select + endpoints). Hoy el "perfil" es `config.json`.
+- **Scheduler de perfiles**: ejecutar perfiles por horario (los perfiles ya existen en `/api/profiles` y en la WebUI).
 - **Sync con reproducción de GPU**: distinguir *prefill* vs *decode* o modelos distintos por proceso (`nvidia-smi --query-compute-apps`) para color más rico por GPU; hoy el estado es `free/loaded/active` + temperatura.
 - **Notificaciones / apagado**: atar el APM/suspensión o el botón del hub al Apagado (Aura suele ofrecer "shutdown mode").
 

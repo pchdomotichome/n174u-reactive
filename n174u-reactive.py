@@ -35,7 +35,7 @@ from pathlib import Path
 LOG = logging.getLogger("reactive")
 
 STRIP_EFFECTS = ("off", "static", "breathe", "rainbow", "wave", "comet", "visor")
-RING_EFFECTS = ("off", "static", "breathe", "rainbow")
+RING_EFFECTS = ("off", "static", "breathe", "rainbow", "wave", "comet")
 MANUAL_FLAG = "/opt/n174u-reactive/MANUAL"
 MAX_BODY_BYTES = 65536
 GPU_STALE_S = 5.0
@@ -578,8 +578,9 @@ class Reactive:
         self.manual_flag = MANUAL_FLAG
         self.manual = os.path.exists(self.manual_flag)
         strip_leds = int(cfg.get("strip", {}).get("leds", 46))
+        ring_leds = int(cfg.get("rings", {}).get("leds", 16))
         self.preview_strip = ["000000"] * max(1, strip_leds)
-        self.preview_rings = "000000"
+        self.preview_rings = ["000000"] * max(1, ring_leds)
         self.last_frame_ts = 0.0
 
     def _gpu_led_result(self, idx, color, ok):
@@ -893,19 +894,41 @@ class Reactive:
             return out
         return [scale(heat, brightness)] * n
 
-    def _effect_ring(self, name, now, t_max, brightness):
+    def _effect_ring(self, name, now, t_max, brightness, n):
         stops = self.cfg["heat_stops"]
+        scfg = self.cfg.get("strip", {})
         heat = temp_color(t_max, stops)
         if name == "off":
-            return (0, 0, 0)
+            return [(0, 0, 0)] * n
         if name == "static":
-            return scale(heat, brightness)
+            return [scale(heat, brightness)] * n
         if name == "breathe":
             f = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(self.phase_breathe))
-            return scale(heat, brightness * f)
+            return [scale(heat, brightness * f)] * n
         if name == "rainbow":
-            return scale(hsv_color(self.phase_rainbow), brightness)
-        return scale(heat, brightness)
+            return [scale(hsv_color(self.phase_rainbow + i / max(1, n)), brightness) for i in range(n)]
+        if name == "wave":
+            out = []
+            for i in range(n):
+                f = 0.25 + 0.75 * (0.5 + 0.5 * math.sin(
+                    2 * math.pi * (i * 2.0 / max(1, n)) - self.phase_wave))
+                out.append(scale(heat, brightness * f))
+            return out
+        if name == "comet":
+            trail = max(2, min(max(2, n // 2), int(scfg.get("trail_len", 22))))
+            head = self.phase_move % n
+            col = scale(heat, brightness)
+            out = [(0, 0, 0)] * n
+            for i in range(n):
+                d = min((i - head) % n, (head - i) % n)
+                if d < trail:
+                    f = (1.0 - d / trail) ** 1.8
+                    c = scale(col, f)
+                    if d < 1.5:
+                        c = blend(c, (255, 255, 255), 0.25 * f)
+                    out[i] = c
+            return out
+        return [scale(heat, brightness)] * n
 
     def frame_colors(self, now, dt):
         cfg = self.cfg
@@ -933,10 +956,10 @@ class Reactive:
         self.phase_move += dt * float(scfg.get("sweep_speed_leds_s", 35.0))
 
         ring_idle = self._effect_ring(ecfg.get("rings_idle", "breathe"), now, t_max,
-                                      rcfg.get("brightness_idle", 0.22))
+                                      rcfg.get("brightness_idle", 0.22), rings_n)
         ring_active = self._effect_ring(ecfg.get("rings_active", "static"), now, t_max,
-                                        rcfg.get("brightness_active", 0.9))
-        ring_rgb = blend(ring_idle, ring_active, self.glow)
+                                        rcfg.get("brightness_active", 0.9), rings_n)
+        ring_colors = [blend(a, b, self.glow) for a, b in zip(ring_idle, ring_active)]
 
         strip_idle = self._effect_strip(ecfg.get("strip_idle", "breathe"), now, t_max, False,
                                         scfg.get("idle_brightness", 0.15), strip_n)
@@ -945,13 +968,13 @@ class Reactive:
         strip = [blend(a, b, self.glow) for a, b in zip(strip_idle, strip_active)]
 
         self.preview_strip = [rgb_to_hex(c) for c in strip]
-        self.preview_rings = rgb_to_hex(ring_rgb)
+        self.preview_rings = [rgb_to_hex(c) for c in ring_colors]
 
         frame = ([(0, 0, 0)] * int(sizes[0])
                  + [(0, 0, 0)] * int(sizes[1])
                  + strip
-                 + [ring_rgb] * rings_n)
-        return frame, ring_rgb
+                 + ring_colors)
+        return frame, ring_colors
 
     def send_frame(self, colors, now):
         if not self.or_connected or self.or_dev_id is None:
