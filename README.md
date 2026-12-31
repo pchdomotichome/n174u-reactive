@@ -25,6 +25,7 @@ Ver [docs/EFFECTS.md](docs/EFFECTS.md) para el detalle y las ideas tomadas de lo
 - Las zonas ARGB de Aura deben tener tamaño configurado. Si se parte de cero:
   `openrgb -d 2 -z 1 -sz 120 -z 2 -sz 120 -z 3 -sz 120` (se guarda en `~/.config/OpenRGB/Configuration.json`). Las zonas ARGB de Aura nacen con 0 LEDs y sin esto no se envía color.
 - **Importante (systemd):** el servicio del server debe definir `Environment=HOME=/root` (ver `systemd/openrgb-server.service`). Sin `HOME`, `OpenRGB --server` no encuentra `Configuration.json`, las zonas ARGB quedan con 0 LEDs y el server solo escribe la zona `Aura Mainboard`; el CLI standalone sí funciona porque hereda `HOME`, lo que da un fallo muy confuso de diagnosticar. Si el server no controla la tira/anillos pero el CLI `--noautoconnect` sí, revisar esto (y `strace -p <pid> -e write` sobre `/dev/hidraw2`: sin el config solo se ven escrituras para el canal 0).
+- **Modo Direct:** el daemon manda `SETCUSTOMMODE` (Direct) al conectar al SDK. Si otro cliente (OpenRGB GUI/CLI) dejó el Aura en modo Static/efecto, los `UpdateLEDs` del daemon no se ven hasta que el dispositivo vuelva a Direct; por eso está el modo manual (pausar el daemon antes de usar otro cliente y al reanudarlo el daemon reafirma Direct).
 - Python 3 (sólo biblioteca estándar). No requiere pip.
 
 ## Mapeo de hardware de referencia
