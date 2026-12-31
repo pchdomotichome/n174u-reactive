@@ -27,6 +27,7 @@
     <button class="tab" id="tab-effects" role="tab" aria-controls="view-effects" aria-selected="false" tabindex="-1" data-tab="effects">Efectos</button>
     <button class="tab" id="tab-fans" role="tab" aria-controls="view-fans" aria-selected="false" tabindex="-1" data-tab="fans">Ventilación</button>
     <button class="tab" id="tab-gpu" role="tab" aria-controls="view-gpu" aria-selected="false" tabindex="-1" data-tab="gpu">GPU &amp; General</button>
+    <button class="tab" id="tab-schedules" role="tab" aria-controls="view-schedules" aria-selected="false" tabindex="-1" data-tab="schedules">Horarios</button>
   </nav>
 
   <main>
@@ -306,6 +307,22 @@
           </label>
         </div>
         <div class="info-line mono" id="connInfo">—</div>
+      </div>
+    </section>
+
+    <!-- ======================= HORARIOS ======================= -->
+    <section id="view-schedules" class="view" role="tabpanel" aria-labelledby="tab-schedules">
+      <div class="card">
+        <div class="card-head">
+          <h2>Horarios de perfiles</h2>
+          <button class="btn btn-sm" id="addScheduleBtn" type="button">+ regla</button>
+        </div>
+        <p class="hint">Aplica un perfil guardado en una franja horaria local. Si cruza medianoche (fin &lt; inicio) sigue activa a la mañana siguiente. Con varias reglas activas gana la primera de la lista. Al terminar vuelve la config base previa.</p>
+        <div id="scheduleRows" class="rows"></div>
+        <div class="sched-actions">
+          <button class="btn btn-primary" id="saveSchedulesBtn" type="button">Guardar horarios</button>
+          <span class="hint" id="scheduleStatus">—</span>
+        </div>
       </div>
     </section>
   </main>

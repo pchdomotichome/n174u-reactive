@@ -24,6 +24,8 @@ let cfg = null;
 let lastState = null;
 let profiles = [];
 let activeProfile = "";
+let schedules = [];
+let scheduleActive = "";
 let activeTab = "panel";
 let loadingForms = false;
 let dirty = false;
@@ -82,8 +84,9 @@ function setTab(name, focus) {
     if (on && focus) b.focus();
   });
   document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + name));
-  $("saveBar").classList.toggle("visible", name !== "panel");
-  if (name !== "panel" && !cfg) loadConfig();
+  $("saveBar").classList.toggle("visible", name !== "panel" && name !== "schedules");
+  if (name !== "panel" && name !== "schedules" && !cfg) loadConfig();
+  if (name === "schedules") openSchedulesTab();
 }
 
 const tabButtons = Array.from(document.querySelectorAll(".tab"));
@@ -680,6 +683,141 @@ async function deleteProfile() {
 $("profileApplyBtn").addEventListener("click", applyProfile);
 $("profileSaveBtn").addEventListener("click", saveProfile);
 $("profileDeleteBtn").addEventListener("click", deleteProfile);
+
+/* ------------------------------------------------------------- horarios ---- */
+const DAY_LABELS = ["L", "M", "X", "J", "V", "S", "D"];
+const DAY_TITLES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+
+function createScheduleRow(rule) {
+  const row = document.createElement("div");
+  row.className = "sched-row";
+  const name = document.createElement("input");
+  name.type = "text"; name.className = "sched-name"; name.placeholder = "nombre"; name.maxLength = 40;
+  name.setAttribute("aria-label", "Nombre de la regla");
+  name.value = rule.name || "";
+  const prof = document.createElement("select");
+  prof.className = "sched-profile";
+  prof.setAttribute("aria-label", "Perfil a aplicar");
+  if (!profiles.length) {
+    const o = document.createElement("option");
+    o.value = ""; o.textContent = "(sin perfiles)";
+    prof.appendChild(o);
+  }
+  profiles.forEach(p => {
+    const o = document.createElement("option");
+    o.value = p; o.textContent = p;
+    prof.appendChild(o);
+  });
+  if (rule.profile && profiles.includes(rule.profile)) prof.value = rule.profile;
+  const start = document.createElement("input");
+  start.type = "time"; start.className = "sched-start"; start.setAttribute("aria-label", "Hora de inicio");
+  start.value = rule.start || "22:00";
+  const end = document.createElement("input");
+  end.type = "time"; end.className = "sched-end"; end.setAttribute("aria-label", "Hora de fin");
+  end.value = rule.end || "07:00";
+  const daysWrap = document.createElement("span");
+  daysWrap.className = "sched-days";
+  const ruleDays = new Set(Array.isArray(rule.days) && rule.days.length ? rule.days : [0, 1, 2, 3, 4, 5, 6]);
+  DAY_LABELS.forEach((lbl, idx) => {
+    const lab = document.createElement("label");
+    lab.title = DAY_TITLES[idx];
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.className = "sched-day"; cb.dataset.day = String(idx);
+    cb.checked = ruleDays.has(idx);
+    cb.setAttribute("aria-label", DAY_TITLES[idx]);
+    lab.appendChild(cb);
+    const sp = document.createElement("span");
+    sp.textContent = lbl;
+    lab.appendChild(sp);
+    daysWrap.appendChild(lab);
+  });
+  const enabledWrap = document.createElement("label");
+  enabledWrap.className = "sched-enabled";
+  const en = document.createElement("input");
+  en.type = "checkbox"; en.className = "sched-enabled-cb";
+  en.checked = rule.enabled !== false;
+  enabledWrap.appendChild(en);
+  const enTxt = document.createElement("span"); enTxt.textContent = "ON";
+  enabledWrap.appendChild(enTxt);
+  const del = document.createElement("button");
+  del.type = "button"; del.className = "del"; del.textContent = "✕";
+  del.title = "Eliminar regla"; del.setAttribute("aria-label", "Eliminar regla");
+  del.addEventListener("click", () => row.remove());
+  row.append(name, prof, start, end, daysWrap, enabledWrap, del);
+  return row;
+}
+
+function renderScheduleRows() {
+  const wrap = $("scheduleRows");
+  wrap.innerHTML = "";
+  schedules.forEach(rule => wrap.appendChild(createScheduleRow(rule)));
+  updateScheduleStatus();
+}
+
+function updateScheduleStatus() {
+  const el = $("scheduleStatus");
+  if (!el) return;
+  el.textContent = scheduleActive ? `activo ahora: ${scheduleActive}` : "sin regla activa";
+}
+
+function collectSchedules() {
+  const rows = Array.from(document.querySelectorAll("#scheduleRows .sched-row"));
+  return rows.map(row => ({
+    name: row.querySelector(".sched-name").value.trim(),
+    profile: row.querySelector(".sched-profile").value,
+    start: row.querySelector(".sched-start").value,
+    end: row.querySelector(".sched-end").value,
+    days: Array.from(row.querySelectorAll(".sched-day")).filter(cb => cb.checked).map(cb => parseInt(cb.dataset.day, 10)),
+    enabled: row.querySelector(".sched-enabled-cb").checked,
+  }));
+}
+
+async function loadSchedules() {
+  try {
+    const r = await api("/api/schedules");
+    schedules = r.schedules || [];
+    scheduleActive = r.active || "";
+    renderScheduleRows();
+  } catch (e) {
+    toast("No pude leer horarios: " + e.message, true);
+  }
+}
+
+async function openSchedulesTab() {
+  await loadProfiles();
+  await loadSchedules();
+}
+
+async function saveSchedules() {
+  const list = collectSchedules();
+  for (const rule of list) {
+    if (!rule.name) { toast("Cada regla necesita un nombre", true); return; }
+    if (!rule.profile) { toast("Elegí un perfil para la regla " + rule.name, true); return; }
+    if (!rule.start || !rule.end) { toast("Completá inicio y fin en " + rule.name, true); return; }
+    if (!rule.days.length) { toast("Elegí al menos un día en " + rule.name, true); return; }
+  }
+  try {
+    const r = await api("/api/schedules", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({schedules: list}),
+    });
+    schedules = r.schedules || [];
+    scheduleActive = r.active || "";
+    renderScheduleRows();
+    toast("Horarios guardados");
+  } catch (e) {
+    toast("No pude guardar horarios: " + e.message, true);
+  }
+}
+
+$("addScheduleBtn").addEventListener("click", () => {
+  const row = createScheduleRow({name: "", profile: profiles[0] || "", start: "22:00", end: "07:00", days: [0,1,2,3,4,5,6], enabled: true});
+  $("scheduleRows").appendChild(row);
+  const inp = row.querySelector(".sched-name");
+  if (inp) inp.focus();
+});
+$("saveSchedulesBtn").addEventListener("click", saveSchedules);
 
 $("manualBtn").addEventListener("click", toggleManual);
 $("saveBtn").addEventListener("click", saveConfig);

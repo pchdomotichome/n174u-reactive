@@ -546,6 +546,11 @@ class Reactive:
         self.cfg = cfg
         self.cfg_path = cfg_path
         self.profiles_dir = os.path.join(os.path.dirname(os.path.abspath(cfg_path)), "profiles")
+        self.schedules_path = os.path.join(os.path.dirname(os.path.abspath(cfg_path)), "schedules.json")
+        self.sched_base_path = "/run/n174u-reactive/sched_base.json"
+        self.sched_active = None
+        self.sched_failed = None
+        self.sched_base_config = None
         self.cfg_lock = threading.RLock()
         self.reconnect_requested = False
         self.running = True
@@ -673,7 +678,177 @@ class Reactive:
         LOG.info("perfil borrado: %s", name)
         return True, None
 
-    def update_config(self, new):
+    @staticmethod
+    def _validate_schedule_entry(raw, profiles_available):
+        if not isinstance(raw, dict):
+            raise ValueError("regla debe ser objeto")
+        name = Reactive._profile_name(raw.get("name"))
+        prof = raw.get("profile")
+        if not isinstance(prof, str) or prof not in profiles_available:
+            raise ValueError("perfil de regla invalido: %r" % (prof,))
+
+        def hhmm(v, field):
+            if (not isinstance(v, str) or len(v) != 5 or v[2] != ":"
+                    or not v[:2].isdigit() or not v[3:].isdigit()):
+                raise ValueError("%s debe ser HH:MM" % field)
+            h, m = int(v[:2]), int(v[3:])
+            if not (0 <= h <= 23 and 0 <= m <= 59):
+                raise ValueError("%s fuera de rango" % field)
+            return "%02d:%02d" % (h, m)
+
+        start = hhmm(raw.get("start"), "start")
+        end = hhmm(raw.get("end"), "end")
+        if start == end:
+            raise ValueError("start y end no pueden ser iguales")
+        days = raw.get("days", [0, 1, 2, 3, 4, 5, 6])
+        if not isinstance(days, list) or not days:
+            raise ValueError("days debe ser una lista no vacia")
+        nd = []
+        for d in days:
+            if isinstance(d, bool) or not isinstance(d, int) or not 0 <= d <= 6:
+                raise ValueError("days debe contener enteros 0..6")
+            if d not in nd:
+                nd.append(d)
+        enabled = raw.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled debe ser booleano")
+        return {"name": name, "profile": prof, "start": start, "end": end,
+                "days": sorted(nd), "enabled": enabled}
+
+    def get_schedules(self):
+        try:
+            with open(self.schedules_path) as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return data
+        except (OSError, ValueError):
+            pass
+        return []
+
+    def save_schedules(self, raw_list):
+        if not isinstance(raw_list, list):
+            return False, "schedules debe ser lista"
+        if len(raw_list) > 50:
+            return False, "demasiadas reglas (max 50)"
+        profs = set(self.list_profiles())
+        out = []
+        seen = set()
+        try:
+            for raw in raw_list:
+                rule = self._validate_schedule_entry(raw, profs)
+                if rule["name"] in seen:
+                    raise ValueError("regla duplicada: %s" % rule["name"])
+                seen.add(rule["name"])
+                out.append(rule)
+        except ValueError as e:
+            return False, str(e)
+        try:
+            save_config_file(self.schedules_path, out)
+        except OSError as e:
+            return False, "no pude guardar schedules: %s" % e
+        self.sched_active = None
+        LOG.info("schedules guardados: %d reglas", len(out))
+        return True, None
+
+    @staticmethod
+    def _schedule_active_at(rule, localtime):
+        t = localtime.tm_hour * 60 + localtime.tm_min
+        sh, sm = map(int, rule["start"].split(":"))
+        eh, em = map(int, rule["end"].split(":"))
+        s, e = sh * 60 + sm, eh * 60 + em
+        days = set(rule.get("days") or [0, 1, 2, 3, 4, 5, 6])
+        wd = localtime.tm_wday
+        if s < e:
+            return wd in days and s <= t < e
+        if t >= s:
+            return wd in days
+        if t < e:
+            return ((wd - 1) % 7) in days
+        return False
+
+    def _sched_base_save(self, cfg):
+        self.sched_base_config = cfg
+        try:
+            os.makedirs(os.path.dirname(self.sched_base_path), exist_ok=True)
+            save_config_file(self.sched_base_path, cfg)
+        except OSError as e:
+            LOG.warning("no pude guardar base de schedule: %s", e)
+
+    def _sched_base_get(self):
+        if self.sched_base_config is not None:
+            return self.sched_base_config
+        try:
+            with open(self.sched_base_path) as f:
+                raw = json.load(f)
+            base = validate_config(raw)
+            self.sched_base_config = base
+            return base
+        except (OSError, ValueError):
+            return None
+
+    def _sched_base_clear(self):
+        self.sched_base_config = None
+        try:
+            os.unlink(self.sched_base_path)
+        except OSError:
+            pass
+
+    def check_scheduler(self, now=None):
+        now = time.time() if now is None else now
+        lt = time.localtime(now)
+        chosen = None
+        for rule in self.get_schedules():
+            if (isinstance(rule, dict) and rule.get("enabled", True)
+                    and self._schedule_active_at(rule, lt)):
+                chosen = rule
+                break
+        base_exists = (self.sched_base_config is not None
+                       or os.path.isfile(self.sched_base_path))
+        if chosen is None:
+            if self.sched_active is not None or base_exists:
+                base = self._sched_base_get()
+                if base is not None:
+                    ok, err = self.update_config(base, from_scheduler=True)
+                    if ok:
+                        LOG.info("schedule: fin de regla %s -> config base restaurada",
+                                 self.sched_active or "")
+                    else:
+                        LOG.warning("schedule: no pude restaurar config base: %s", err)
+                        return
+                self._sched_base_clear()
+                self.sched_active = None
+                self.sched_failed = None
+            return
+        if self.sched_active == chosen.get("name"):
+            return
+        if not base_exists:
+            self._sched_base_save(self.get_config())
+        prof = chosen.get("profile")
+        path = os.path.join(self.profiles_dir, "%s.json" % prof)
+        try:
+            with open(path) as f:
+                raw = json.load(f)
+            prof_cfg = validate_config(raw)
+        except FileNotFoundError:
+            if self.sched_failed != chosen.get("name"):
+                LOG.warning("schedule: perfil no existe: %s", prof)
+                self.sched_failed = chosen.get("name")
+            return
+        except (OSError, ValueError) as e:
+            if self.sched_failed != chosen.get("name"):
+                LOG.warning("schedule: perfil %s invalido: %s", prof, e)
+                self.sched_failed = chosen.get("name")
+            return
+        ok, err = self.update_config(prof_cfg, from_scheduler=True)
+        if ok:
+            self.sched_active = chosen.get("name")
+            self.sched_failed = None
+            LOG.info("schedule: aplico perfil %s (regla %s)", prof, chosen.get("name"))
+        elif self.sched_failed != chosen.get("name"):
+            LOG.warning("schedule: no pude aplicar perfil %s: %s", prof, err)
+            self.sched_failed = chosen.get("name")
+
+    def update_config(self, new, from_scheduler=False):
         try:
             cfg = validate_config(new)
         except ValueError as e:
@@ -686,6 +861,11 @@ class Reactive:
             except OSError as e:
                 return False, "no pude guardar %s: %s" % (self.cfg_path, e)
             self.cfg = cfg
+
+        if (not from_scheduler and getattr(self, "sched_active", None) is not None
+                and getattr(self, "sched_base_config", None) is not None):
+            # manual change while a scheduled profile is active becomes the new base
+            self._sched_base_save(cfg)
 
         old_or = old.get("openrgb", {})
         new_or = cfg.get("openrgb", {})
@@ -1164,6 +1344,9 @@ class Reactive:
             "sensors": {
                 "gpu_age_s": round(time.monotonic() - self.gpu_fresh_ts, 1) if self.gpu_fresh_ts else None,
             },
+            "scheduler": {
+                "active": getattr(self, "sched_active", None),
+            },
         }
 
     # --- main ---------------------------------------------------------------
@@ -1201,6 +1384,7 @@ class Reactive:
                 next_poll = now + poll_s
                 write_heartbeat()
                 self.poll_sensors(now)
+                self.check_scheduler()
                 if not self.manual:
                     self.update_gpu_leds(now)
                 self.update_fans(now)
@@ -1293,6 +1477,9 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(self.daemon.get_config())
         elif p == "/api/profiles":
             self._send_json({"ok": True, "profiles": self.daemon.list_profiles()})
+        elif p == "/api/schedules":
+            self._send_json({"ok": True, "schedules": self.daemon.get_schedules(),
+                             "active": getattr(self.daemon, "sched_active", None)})
         else:
             self.send_error(404)
 
@@ -1333,7 +1520,7 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         p = urllib.parse.urlparse(self.path).path
-        routes = ("/api/config", "/api/manual",
+        routes = ("/api/config", "/api/manual", "/api/schedules",
                   "/api/profiles/save", "/api/profiles/load", "/api/profiles/delete")
         if p not in routes:
             self.send_error(404)
@@ -1368,6 +1555,16 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
             elif action == "load":
                 resp["requires_restart"] = getattr(self.daemon, "last_requires_restart", [])
             self._send_json(resp)
+        elif p == "/api/schedules":
+            if not isinstance(body.get("schedules"), list):
+                self._send_json({"ok": False, "error": "schedules debe ser lista"}, 400)
+                return
+            ok, err = self.daemon.save_schedules(body["schedules"])
+            if ok:
+                self._send_json({"ok": True, "schedules": self.daemon.get_schedules(),
+                                 "active": getattr(self.daemon, "sched_active", None)})
+            else:
+                self._send_json({"ok": False, "error": err}, 400)
         elif p == "/api/manual":
             if not isinstance(body.get("enabled"), bool):
                 self._send_json({"ok": False, "error": "enabled debe ser booleano"}, 400)

@@ -253,6 +253,19 @@ input[type="checkbox"]{accent-color:var(--teal);width:15px;height:15px}
 .info-line{margin-top:12px;font-size:10.5px;color:var(--dim);border-top:1px solid var(--line-subtle);padding-top:10px}
 .profiles-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .profiles-row select{flex:1;min-width:160px}
+.sched-row{
+  display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px;
+  background:var(--panel2);border:1px solid var(--line-subtle);
+  border-radius:var(--radius-sm);
+}
+.sched-row .sched-name{flex:1 1 150px;min-width:120px}
+.sched-row input[type="time"]{width:112px}
+.sched-days{display:flex;gap:3px;align-items:center}
+.sched-days label{flex-direction:row;gap:2px;font-size:10px;color:var(--text-muted);align-items:center}
+.sched-days input{width:13px;height:13px;margin:0}
+.sched-enabled{flex-direction:row;align-items:center;gap:5px;font-size:11px;color:var(--text-muted)}
+.sched-actions{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}
+
 
 /* save bar */
 .savebar{
