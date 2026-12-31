@@ -8,7 +8,7 @@
     "host": "127.0.0.1",
     "port": 6742,
     "device_index": 2,
-    "leds_zone": 120
+    "zone_sizes": [1, 0, 46, 16]
   },
   "effects": {
     "strip_idle": "breathe",
@@ -30,6 +30,7 @@
     "active_brightness": 1.0
   },
   "rings": {
+    "leds": 16,
     "brightness_idle": 0.22,
     "brightness_active": 0.9
   },

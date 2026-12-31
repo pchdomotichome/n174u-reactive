@@ -9,8 +9,8 @@ El estado de las GPUs y las temperaturas deciden la velocidad de los ventiladore
 | Zona | Hardware | Comportamiento |
 |---|---|---|
 | LED GPU0 / GPU1 | Zotac RTX 3090 (I2C vía OpenRGB) | **Libre** (VRAM < umbral): apagada · **Modelo cargado** (VRAM ≥ umbral): azul tenue · **Activa** (util ≥ 10 % o potencia ≥ 150 W, hold configurable): color térmico según temperatura |
-| Anillos de los 4 coolers | Hub del case en `ADD_GEN2_3` → OpenRGB zona 3 (120 LEDs) | Efecto idle + efecto activo, paleta térmica de `Tmax(GPU, CPU)`; brillo idle/activo y blending suave |
-| Tira base | `ADD_GEN2_2` → OpenRGB zona 2; **46 LEDs reales** en U (17 lateral izq + 12 frente + 17 lateral der; se envían 120 con padding negro) | Efecto idle + activo (por defecto: `breathe` tenue → `comet` que recorre la U cuando hay GPU activa; doble cometa si ambas GPUs están activas) |
+| Anillos de los 4 coolers | Hub del case en `ADD_GEN2_3` → OpenRGB zona 3; **16 LEDs por anillo**, los 4 en espejo (mismo stream) | Efecto idle + efecto activo, paleta térmica de `Tmax(GPU, CPU)`; brillo idle/activo y blending suave |
+| Tira base | `ADD_GEN2_2` → OpenRGB zona 2; **46 LEDs reales** en U (17 lateral izq + 12 frente + 17 lateral der, sin padding) | Efecto idle + activo (por defecto: `breathe` tenue → `comet` que recorre la U cuando hay GPU activa; doble cometa si ambas GPUs están activas) |
 | Fan caja (4 coolers) | Hub PWM en `CHA_FAN4` → nct6799 `pwm6` | Curva PWM por temperatura `max(GPU, CPU)`, subida inmediata y bajada suave; sin tach (el hub no lo devuelve) |
 | Fan CPU (Assassin IV ×2) | `CPU_FAN` → nct6799 `pwm2` | Auto BIOS en reposo; **full 255** mientras haya GPU activa o > umbral de temperatura GPU; al volver, `enable=5` (auto) |
 
@@ -23,7 +23,7 @@ Ver [docs/EFFECTS.md](docs/EFFECTS.md) para el detalle y las ideas tomadas de lo
 - Host con kernel `nct6775` (hwmon `nct6799`), `nvidia-smi` funcionando.
 - **OpenRGB Pipeline** (probado con `1.1+ git175`, build 2026-12-27). El release 1.1 no sirve con el firmware ASUS `AULA3-AR32-0309`: el fix está en los commits `1f90c15b` y `a3fd313e` (posteriores a 1.1). AppImage instalado en `/opt/openrgb/OpenRGB.AppImage`, wrapper `/usr/local/bin/openrgb`.
 - Las zonas ARGB de Aura deben tener tamaño configurado. Si se parte de cero:
-  `openrgb -d 2 -z 1 -sz 120 -z 2 -sz 120 -z 3 -sz 120` (se guarda en `~/.config/OpenRGB/Configuration.json`). Las zonas ARGB de Aura nacen con 0 LEDs y sin esto no se envía color.
+  `openrgb --noautoconnect -d 2 -z 1 -sz 0`, `-z 2 -sz 46`, `-z 3 -sz 16` (con server y daemon detenidos; queda en `~/.config/OpenRGB/Configuration.json`). Las zonas ARGB de Aura nacen con 0 LEDs y sin esto no se envía color. Verificar que la config del host (`openrgb.zone_sizes` = `[1, 0, 46, 16]`, `strip.leds = 46`, `rings.leds = 16`) coincida con las zonas de OpenRGB.
 - **Importante (systemd):** el servicio del server debe definir `Environment=HOME=/root` (ver `systemd/openrgb-server.service`). Sin `HOME`, `OpenRGB --server` no encuentra `Configuration.json`, las zonas ARGB quedan con 0 LEDs y el server solo escribe la zona `Aura Mainboard`; el CLI standalone sí funciona porque hereda `HOME`, lo que da un fallo muy confuso de diagnosticar. Si el server no controla la tira/anillos pero el CLI `--noautoconnect` sí, revisar esto (y `strace -p <pid> -e write` sobre `/dev/hidraw2`: sin el config solo se ven escrituras para el canal 0).
 - **Modo Direct:** el daemon manda `SETCUSTOMMODE` (Direct) al conectar al SDK. Si otro cliente (OpenRGB GUI/CLI) dejó el Aura en modo Static/efecto, los `UpdateLEDs` del daemon no se ven hasta que el dispositivo vuelva a Direct; por eso está el modo manual (pausar el daemon antes de usar otro cliente y al reanudarlo el daemon reafirma Direct).
 - Python 3 (sólo biblioteca estándar). No requiere pip.
@@ -32,10 +32,10 @@ Ver [docs/EFFECTS.md](docs/EFFECTS.md) para el detalle y las ideas tomadas de lo
 
 - OpenRGB device `2` = ASUS ProArt B650-CREATOR (`AULA3-AR32-0309`, `/dev/hidraw2`).
   - zona 0: `Aura Mainboard` (1 LED; la ProArt B650-CREATOR **no tiene LEDs RGB onboard**, sólo Q-LED/FlashBack/8-pin/LAN que no son Aura; se deja apagada)
-  - zona 1: `Addressable RGB Header 1` (libre)
-  - zona 2: `Addressable RGB Header 2` → **tira LED de la base**
-  - zona 3: `Addressable RGB Header 3` (`ADD_GEN2_3`) → **hub del case → 4 anillos**
-  - Total LEDs enviados: 1 + 120 + 120 + 120 = 361.
+  - zona 1: `Addressable RGB Header 1` (libre; tamaño 0)
+  - zona 2: `Addressable RGB Header 2` → **tira LED de la base** (46 LEDs, U `[17, 12, 17]`)
+  - zona 3: `Addressable RGB Header 3` (`ADD_GEN2_3`) → **hub del case → 4 anillos** (16 LEDs por anillo, los 4 muestran el mismo stream; alcanza 16 LEDs de datos)
+  - Zonas configuradas en OpenRGB: `[1, 0, 46, 16]` → **63 LEDs totales** enviados por frame, sin padding. Se configuran con `openrgb --noautoconnect -d 2 -z 1 -sz 0`, `-z 2 -sz 46`, `-z 3 -sz 16` (con server y daemon detenidos; queda en `Configuration.json`).
 - OpenRGB devices `0` / `1` = Zotac RTX 3090 (slot físico `PCI_2` / `PCI_1`).
 - nct6799 (por nombre, el índice hwmon cambia): `fan2`/`pwm2` = CPU_FAN; `fan6`/`pwm6` = CHA_FAN4 (hub 4 coolers).
 - El hub del case recibe alimentación SATA, ARGB 3-pin 5V al `ADD_GEN2_3` y la señal PWM por `CHA_FAN4`; para sincronizar su ARGB con la mother hay que mantener apretado el botón LED del gabinete ~3 s. BIOS: Aura debe estar **ON**.
@@ -114,10 +114,10 @@ openrgb -d 0 -m Static -c FF00FF             # LED GPU0
 | raíz | `poll_interval`, `fps`, `manual_flag` | muestreo (~1 s) y refresco de animación (~10 fps) |
 | `heat_stops` | `[[temp, "RRGGBB"], …]` | paleta térmica (interpolación lineal RGB) |
 | `web` | `host`, `port` | WebUI embebida |
-| `openrgb` | `host`, `port`, `device_index`, `leds_zone` | SDK server; `device_index: 2` es ASUS; `leds_zone: 120` |
+| `openrgb` | `host`, `port`, `device_index`, `zone_sizes` | SDK server; `device_index: 2` es ASUS; `zone_sizes` = `[mainboard, header1, strip, rings]` = `[1, 0, 46, 16]` (debe coincidir con las zonas configuradas en OpenRGB) |
 | `effects` | `strip_idle`, `strip_active`, `rings_idle`, `rings_active`, `breathe_period_s`, `rainbow_speed`, `wave_speed` | ver docs/EFFECTS.md |
 | `gpu_leds` | `enabled`, `free_vram_mb`, `active_util_pct`, `active_power_w`, `hold_active_s`, `free_color`, `loaded_color`, `active_brightness` | estados por GPU |
-| `rings` / `strip` | `brightness_idle`, `brightness_active` / `leds`, `u_segments`, `idle_brightness`, `brightness_active`, `sweep_speed_leds_s`, `trail_len` | brillo por escala RGB (0–1); `leds` = LEDs físicos (46), `u_segments` = `[izq, frente, der]` sumando `leds` |
+| `rings` / `strip` | `leds`, `brightness_idle`, `brightness_active` / `leds`, `u_segments`, `idle_brightness`, `brightness_active`, `sweep_speed_leds_s`, `trail_len` | brillo por escala RGB (0–1); `strip.leds` = 46 y `u_segments` = `[17, 12, 17]`; `rings.leds` = 16 (y deben igualar `zone_sizes[2]`/`[3]`) |
 | `fans` | `enabled`, `case_pwm`, `cpu_pwm`, `curve`, `pwm_deadband`, `smooth_fall_c_per_s`, `cpu_boost.enabled`, `cpu_boost.gpu_temp_c` | `curve` = `[[temp, pwm], …]` |
 
 Notas de calibración:

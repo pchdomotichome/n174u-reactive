@@ -202,7 +202,8 @@ function populateForms() {
   setVal("cfg-poll_interval", cfg.poll_interval);
   setVal("cfg-fps", cfg.fps);
   $("connInfo").textContent =
-    `OpenRGB SDK ${cfg.openrgb.host}:${cfg.openrgb.port} · device ${cfg.openrgb.device_index} · ${cfg.openrgb.leds_zone} LEDs/zona` +
+    `OpenRGB SDK ${cfg.openrgb.host}:${cfg.openrgb.port} · device ${cfg.openrgb.device_index}` +
+    ` · zonas ${JSON.stringify(cfg.openrgb.zone_sizes || [])}` +
     ` · Web ${cfg.web.host}:${cfg.web.port} · manual_flag=${cfg.manual_flag}`;
   updateEffectHints();
   loadingForms = false;
@@ -212,8 +213,9 @@ function populateForms() {
 function updateEffectHints() {
   if (!cfg) return;
   const n = cfg.strip && cfg.strip.leds != null ? ` · ${cfg.strip.leds} LEDs` : "";
+  const rn = cfg.rings && cfg.rings.leds != null ? ` · ${cfg.rings.leds} LEDs ×4 (espejo)` : "";
   $("stripEffects").textContent = `idle: ${cfg.effects.strip_idle} · activo: ${cfg.effects.strip_active}${n}`;
-  $("ringEffects").textContent = `idle: ${cfg.effects.rings_idle} · activo: ${cfg.effects.rings_active}`;
+  $("ringEffects").textContent = `idle: ${cfg.effects.rings_idle} · activo: ${cfg.effects.rings_active}${rn}`;
 }
 
 function markDirty() {

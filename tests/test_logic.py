@@ -23,8 +23,7 @@ def make_reactive():
     r.cpu_temp = 46.0
     r.anim_origin = 0.0
     r.glow = 1.0
-    n = int(cfg["openrgb"]["leds_zone"])
-    r.preview_strip = ["000000"] * n
+    r.preview_strip = ["000000"] * int(cfg["strip"]["leds"])
     r.preview_rings = "000000"
     return r
 
@@ -73,16 +72,22 @@ class LogicTest(unittest.TestCase):
     def test_frame_colors(self):
         r = make_reactive()
         colors, ring = r.frame_colors(1.0, 0.1)
-        n = int(r.cfg["openrgb"]["leds_zone"])
-        sl = int(r.cfg["strip"]["leds"])
-        self.assertEqual(len(colors), 1 + 3 * n)
+        sizes = r.cfg["openrgb"]["zone_sizes"]
+        sl, rl = int(r.cfg["strip"]["leds"]), int(r.cfg["rings"]["leds"])
+        self.assertEqual(len(colors), sum(sizes))
+        self.assertEqual(sizes[2], sl)
+        self.assertEqual(sizes[3], rl)
         self.assertEqual(len(r.preview_strip), sl)
         self.assertEqual(r.preview_rings, mod.rgb_to_hex(ring))
-        # header 1 (unused) stays black
-        self.assertTrue(all(c == (0, 0, 0) for c in colors[1:1 + n]))
-        # strip zone: physical LEDs first, padding beyond strip.leds stays black
-        self.assertTrue(all(c == (0, 0, 0) for c in colors[1 + n + sl:1 + 2 * n]))
-        self.assertTrue(any(max(c) > 0 for c in colors[1 + n:1 + n + sl]))
+        # leading zones (mainboard + unused header 1) stay black
+        start = sizes[0] + sizes[1]
+        self.assertTrue(all(c == (0, 0, 0) for c in colors[:start]))
+        strip_colors = colors[start:start + sl]
+        self.assertEqual([mod.rgb_to_hex(c) for c in strip_colors], r.preview_strip)
+        self.assertTrue(any(max(c) > 0 for c in strip_colors))
+        ring_colors = colors[start + sl:]
+        self.assertEqual(len(ring_colors), rl)
+        self.assertTrue(all(c == ring for c in ring_colors))
 
 
 if __name__ == "__main__":
