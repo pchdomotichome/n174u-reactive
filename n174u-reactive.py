@@ -233,6 +233,10 @@ class OpenRGBClient:
         payload = struct.pack("<I", len(body) + 4) + body
         self.sock.sendall(self._header(dev_id, 1050, payload))
 
+    def set_custom_mode(self, dev_id):
+        """NET_PACKET_ID_RGBCONTROLLER_SETCUSTOMMODE: server picks Direct/Custom/Static(per-LED)."""
+        self.sock.sendall(self._header(dev_id, 1100))
+
 
 # ------------------------------------------------------------ GPU LED worker -
 class GpuLedWorker(threading.Thread):
@@ -373,9 +377,12 @@ class Reactive:
             if dev_index >= len(ids):
                 raise RuntimeError("device index %s fuera de rango (%s)" % (dev_index, ids))
             self.or_dev_id = ids[dev_index]
+            # UpdateLEDs only works if the controller is in Direct/Custom mode; another
+            # client may have left it in Static/effect mode (e.g. OpenRGB GUI/CLI).
+            self.orclient.set_custom_mode(self.or_dev_id)
             self.or_connected = True
             self.gpu_led_last.clear()  # force resend GPU states after reconnect
-            LOG.info("OpenRGB device_id asus=%s", self.or_dev_id)
+            LOG.info("OpenRGB device_id asus=%s (modo Direct reafirmado)", self.or_dev_id)
         except Exception as e:
             self.orclient.close()
             self.or_connected = False
