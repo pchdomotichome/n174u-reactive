@@ -34,6 +34,8 @@
     "brightness_active": 0.9
   },
   "strip": {
+    "leds": 46,
+    "u_segments": [17, 12, 17],
     "idle_brightness": 0.15,
     "sweep_speed_leds_s": 35.0,
     "trail_len": 22,

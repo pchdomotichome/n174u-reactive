@@ -167,6 +167,11 @@ function populateForms() {
   setVal("cfg-strip_brightness_active", cfg.strip.brightness_active);
   setVal("cfg-strip_sweep_speed_leds_s", cfg.strip.sweep_speed_leds_s);
   setVal("cfg-strip_trail_len", cfg.strip.trail_len);
+  setVal("cfg-strip_leds", cfg.strip.leds != null ? cfg.strip.leds : 46);
+  const useg = cfg.strip.u_segments || [17, 12, 17];
+  setVal("cfg-strip_u_left", useg[0]);
+  setVal("cfg-strip_u_front", useg[1]);
+  setVal("cfg-strip_u_right", useg[2]);
   setVal("cfg-rings_brightness_idle", cfg.rings.brightness_idle);
   setVal("cfg-rings_brightness_active", cfg.rings.brightness_active);
 
@@ -206,7 +211,8 @@ function populateForms() {
 
 function updateEffectHints() {
   if (!cfg) return;
-  $("stripEffects").textContent = `idle: ${cfg.effects.strip_idle} · activo: ${cfg.effects.strip_active}`;
+  const n = cfg.strip && cfg.strip.leds != null ? ` · ${cfg.strip.leds} LEDs` : "";
+  $("stripEffects").textContent = `idle: ${cfg.effects.strip_idle} · activo: ${cfg.effects.strip_active}${n}`;
   $("ringEffects").textContent = `idle: ${cfg.effects.rings_idle} · activo: ${cfg.effects.rings_active}`;
 }
 
@@ -237,6 +243,12 @@ function collectConfig() {
   c.strip.brightness_active = parseFloat($("cfg-strip_brightness_active").value);
   c.strip.sweep_speed_leds_s = parseFloat($("cfg-strip_sweep_speed_leds_s").value);
   c.strip.trail_len = parseInt($("cfg-strip_trail_len").value, 10);
+  c.strip.leds = parseInt($("cfg-strip_leds").value, 10);
+  c.strip.u_segments = [
+    parseInt($("cfg-strip_u_left").value, 10),
+    parseInt($("cfg-strip_u_front").value, 10),
+    parseInt($("cfg-strip_u_right").value, 10),
+  ];
   c.rings.brightness_idle = parseFloat($("cfg-rings_brightness_idle").value);
   c.rings.brightness_active = parseFloat($("cfg-rings_brightness_active").value);
 
@@ -345,13 +357,32 @@ function renderLighting(state) {
   const l = state.lighting || {};
   const strip = l.strip || [];
   if (strip.length) {
-    const step = Math.max(1, Math.floor(strip.length / 40));
-    const stops = [];
-    for (let i = 0; i < strip.length; i += step) {
-      stops.push(`#${strip[i]} ${(i / (strip.length - 1) * 100).toFixed(1)}%`);
+    let L, F, R;
+    const segs = cfg && cfg.strip && Array.isArray(cfg.strip.u_segments) ? cfg.strip.u_segments : null;
+    if (segs && segs.length === 3) {
+      [L, F, R] = segs.map(x => parseInt(x, 10) || 0);
+    } else {
+      L = Math.round(strip.length * 430 / 1140);
+      F = Math.round(strip.length * 280 / 1140);
+      R = Math.max(0, strip.length - L - F);
     }
-    stops.push(`#${strip[strip.length - 1]} 100%`);
-    $("stripPreview").style.background = `linear-gradient(90deg, ${stops.join(",")})`;
+    if (L + F + R !== strip.length) {
+      L = Math.round(strip.length * 430 / 1140);
+      F = Math.round(strip.length * 280 / 1140);
+      R = Math.max(0, strip.length - L - F);
+    }
+    const grad = (start, count, dir) => {
+      if (count <= 0) return "#080c12";
+      const stops = [];
+      for (let k = 0; k < count; k++) {
+        const pct = count === 1 ? 50 : (k / (count - 1) * 100);
+        stops.push(`#${strip[start + k] || "000000"} ${pct.toFixed(1)}%`);
+      }
+      return `linear-gradient(${dir}, ${stops.join(",")})`;
+    };
+    $("stripLeft").style.background = grad(0, L, "to bottom");
+    $("stripFront").style.background = grad(L, F, "to right");
+    $("stripRight").style.background = grad(L + F, R, "to top");
   }
   const ring = l.rings || "000000";
   document.querySelectorAll("#ringsPreview .ring-dot").forEach(el => {

@@ -10,7 +10,7 @@ El estado de las GPUs y las temperaturas deciden la velocidad de los ventiladore
 |---|---|---|
 | LED GPU0 / GPU1 | Zotac RTX 3090 (I2C vía OpenRGB) | **Libre** (VRAM < umbral): apagada · **Modelo cargado** (VRAM ≥ umbral): azul tenue · **Activa** (util ≥ 10 % o potencia ≥ 150 W, hold configurable): color térmico según temperatura |
 | Anillos de los 4 coolers | Hub del case en `ADD_GEN2_3` → OpenRGB zona 3 (120 LEDs) | Efecto idle + efecto activo, paleta térmica de `Tmax(GPU, CPU)`; brillo idle/activo y blending suave |
-| Tira base | `ADD_GEN2_2` → OpenRGB zona 2 (120 LEDs) | Efecto idle + activo (por defecto: `breathe` tenue → `comet` tipo barrido cuando hay GPU activa; doble cometa si ambas GPUs están activas) |
+| Tira base | `ADD_GEN2_2` → OpenRGB zona 2; **46 LEDs reales** en U (17 lateral izq + 12 frente + 17 lateral der; se envían 120 con padding negro) | Efecto idle + activo (por defecto: `breathe` tenue → `comet` que recorre la U cuando hay GPU activa; doble cometa si ambas GPUs están activas) |
 | Fan caja (4 coolers) | Hub PWM en `CHA_FAN4` → nct6799 `pwm6` | Curva PWM por temperatura `max(GPU, CPU)`, subida inmediata y bajada suave; sin tach (el hub no lo devuelve) |
 | Fan CPU (Assassin IV ×2) | `CPU_FAN` → nct6799 `pwm2` | Auto BIOS en reposo; **full 255** mientras haya GPU activa o > umbral de temperatura GPU; al volver, `enable=5` (auto) |
 
@@ -83,7 +83,7 @@ El daemon escribe la config de forma atómica en `/opt/n174u-reactive/config.jso
 - URL: `http://<ip-del-host>:8090` (por defecto bind `0.0.0.0`, configurable en `web.host` / `web.port`).
 - Pestañas: **Panel** (estado en vivo, preview de LEDs y fans), **Efectos**, **Ventilación**, **GPU & General**. Guardar cambios escribe el JSON y se aplica en caliente (los cambios de endpoint OpenRGB reconectan; los de `web.*` requieren reiniciar).
 - **Modo manual**: botón en el header o `touch /opt/n174u-reactive/MANUAL` → pausa LEDs reactivos (los fans siguen). `rm /opt/n174u-reactive/MANUAL` para reanudar.
-- Preview de la tira: se arma un `linear-gradient` con los 120 colores que el daemon está por mandar; anillos con `border-color` + glow.
+- Preview de la tira: dibuja la **U vista desde arriba** con los 3 tramos (`strip.u_segments`): lateral izquierdo (arranque trasero → frente), frente (izq → der), lateral derecho (frente → trasera); anillos con `border-color` + glow.
 - Preview de las Zotac: `web/zotac-mask.png` es la silueta del área LED (`ZOTAC GAMING` + emblema + líneas, extraída de una foto propia de la RTX 3090 Trinity) usada como `mask` CSS; cada GPU muestra su color LED real con glow (y un pulso suave cuando está activa).
 
 ### API
@@ -117,7 +117,7 @@ openrgb -d 0 -m Static -c FF00FF             # LED GPU0
 | `openrgb` | `host`, `port`, `device_index`, `leds_zone` | SDK server; `device_index: 2` es ASUS; `leds_zone: 120` |
 | `effects` | `strip_idle`, `strip_active`, `rings_idle`, `rings_active`, `breathe_period_s`, `rainbow_speed`, `wave_speed` | ver docs/EFFECTS.md |
 | `gpu_leds` | `enabled`, `free_vram_mb`, `active_util_pct`, `active_power_w`, `hold_active_s`, `free_color`, `loaded_color`, `active_brightness` | estados por GPU |
-| `rings` / `strip` | `brightness_idle`, `brightness_active` / `idle_brightness`, `brightness_active`, `sweep_speed_leds_s`, `trail_len` | brillo por escala RGB (0–1) |
+| `rings` / `strip` | `brightness_idle`, `brightness_active` / `leds`, `u_segments`, `idle_brightness`, `brightness_active`, `sweep_speed_leds_s`, `trail_len` | brillo por escala RGB (0–1); `leds` = LEDs físicos (46), `u_segments` = `[izq, frente, der]` sumando `leds` |
 | `fans` | `enabled`, `case_pwm`, `cpu_pwm`, `curve`, `pwm_deadband`, `smooth_fall_c_per_s`, `cpu_boost.enabled`, `cpu_boost.gpu_temp_c` | `curve` = `[[temp, pwm], …]` |
 
 Notas de calibración:

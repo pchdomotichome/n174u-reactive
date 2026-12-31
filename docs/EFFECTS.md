@@ -28,6 +28,12 @@ Un efecto puede ser distinto para idle y activo en cada zona (config `effects.st
 
 Los efectos `static`, `breathe`, `wave`, `comet` y `visor` usan la **paleta térmica** como color base (efecto tipo *Hardware Sync*: a mayor temperatura, el color avanza cian → verde → amarillo → naranja → rojo). `rainbow` es el único que ignora la paleta.
 
+## Geometría de la tira (U)
+
+La tira inferior no es recta: recorre la base en **U** (vista desde arriba): arranca atrás a la izquierda, va por el lateral izquierdo (430 mm), cruza el frente (280 mm) y vuelve por el lateral derecho (430 mm). Medido con patrones de color: **46 LEDs reales**, ~25 mm de paso, repartidos como `[17, 12, 17]` (`strip.u_segments`). Los índices de efecto 0–45 siguen ese recorrido; los LEDs 46–119 de la zona Aura se envían en negro (padding).
+
+Los efectos lineales (`comet`, `visor`, `wave`, `rainbow`) usan el índice 0–45, así que el barrido dobla las esquinas de la U de forma natural. Cambiar `strip.leds`/`strip.u_segments` desde la WebUI cambia el largo de efecto y la vista en U (sin tocar `openrgb.leds_zone`, que es el tamaño de zona en OpenRGB).
+
 ## Parámetros relevantes
 
 | Clave | Dónde | Efecto |
@@ -36,6 +42,7 @@ Los efectos `static`, `breathe`, `wave`, `comet` y `visor` usan la **paleta tér
 | `effects.breathe_period_s` | effects | Período de la respiración (s). |
 | `effects.rainbow_speed` | effects | Vueltas de tono por segundo. |
 | `effects.wave_speed` | effects | Velocidad de fase de la onda (rad/s). |
+| `strip.leds` / `strip.u_segments` | strip | LEDs físicos de la tira (46) y reparto `[izq, frente, der]` de la U; suman `leds`. |
 | `strip.idle_brightness` / `strip.brightness_active` | strip | Escala RGB (0–1) de idle y activo. |
 | `strip.sweep_speed_leds_s` | strip | LEDs/segundo de la cabeza del cometa. |
 | `strip.trail_len` | strip | Largo de la cola (para `visor` se limita a ≤8). |
@@ -60,7 +67,7 @@ Las Zotac sólo tienen una zona y modos tipo Static/Breath/… (sin Direct por L
 - **Effects Plugin — efecto por zona + parámetros**: cada efecto tiene su propio set de parámetros (`speed`, `trail`, `period`) y se puede aplicar distinto por dispositivo. Acá se traduce en `strip_idle/active` y `rings_idle/active` con parámetros editables desde la WebUI.
 - **Effects Plugin — Direct Mode y límites del hardware**: el plugin requiere Direct Mode y recomienda no tener dos fuentes (dos efectos) sobre la misma zona. Nuestro daemon es la única fuente; por eso existe el **modo manual** que pausa el envío de frames antes de conectar OpenRGB GUI/CLI.
 - **Hardware Sync Plugin — sensores → color**: `Tmax`, `CPU Tctl` y la paleta `heat_stops` actúan como "hardware sync" simple; además se agrega la señal de actividad (util/VRAM) en vez de sólo temperatura.
-- **Visual Map Plugin — mapa visual de LEDs**: la WebUI muestra una previsualización en vivo de la tira (gradient de 120 LEDs) y de los 4 anillos, equivalente a un "LED map" para ver qué está pasando sin mirar el gabinete.
+- **Visual Map Plugin — mapa visual de LEDs**: la WebUI muestra una previsualización en vivo de la tira dibujada en **U** (tres tramos con sus colores reales) y de los 4 anillos, equivalente a un "LED map" para ver qué está pasando sin mirar el gabinete.
 - **HTTP Hook Plugin**: control por HTTP sin SDK. En lugar de profiles de OpenRGB se expone una API JSON propia (`/api/state`, `/api/config`, `/api/manual`) que usa la WebUI.
 - **Scheduler Plugin**: idea futura de perfiles horarios (p.ej. LEDs más tenues de noche). No implementado.
 
@@ -68,7 +75,7 @@ Las Zotac sólo tienen una zona y modos tipo Static/Breath/… (sin Direct por L
 
 - **Ambilight** (espejar pantalla) y **Audio Visualizer**: requieren captura de pantalla/audio; no están en el scope de este host headless.
 - **Shaders / GLSL**: descartado por costo de cómputo y dependencias gráficas en el host.
-- **Mapeo por anillo**: si se confirma que el hub manda el mismo stream a los 4 anillos en paralelo, sólo se ve la primera parte de la zona; se puede reducir `leds_zone` al largo real de un anillo (o medir el largo de la tira). Pendiente de medición.
+- **Mapeo por anillo**: si se confirma que el hub manda el mismo stream a los 4 anillos en paralelo, sólo se ve la primera parte de la zona; falta medir el largo real de un anillo para ajustarlo.
 - **Perfiles**: guardar/cargar presets de efectos (WebUI: agregar select + endpoints). Hoy el "perfil" es `config.json`.
 - **Sync con reproducción de GPU**: distinguir *prefill* vs *decode* o modelos distintos por proceso (`nvidia-smi --query-compute-apps`) para color más rico por GPU; hoy el estado es `free/loaded/active` + temperatura.
 - **Notificaciones / apagado**: atar el APM/suspensión o el botón del hub al Apagado (Aura suele ofrecer "shutdown mode").
@@ -77,5 +84,5 @@ Las Zotac sólo tienen una zona y modos tipo Static/Breath/… (sin Direct por L
 
 - **Zona `Aura Mainboard` (1 LED)**: el firmware la reporta pero la ProArt B650-CREATOR no tiene LEDs RGB onboard (sólo Q-LED, FlashBack, 8-pin y LAN). Se deja negra.
 - **Hub de fans**: 4 coolers comparten `pwm6` (`CHA_FAN4`) y no devuelven tach; la velocidad es de lazo abierto (config `curve`). Su ARGB se sincroniza con la mother manteniendo apretado el botón LED ~3 s (y Aura ON en BIOS).
-- **Largo real de tira/anillos**: la zona Aura se configuró en 120 LEDs por header (máximo del canal). Si la tira física tiene menos LEDs, el efecto usa igual 120 posiciones; se puede ajustar `leds_zone` cuando se mida el largo real.
+- **Largo real de tira/anillos**: la tira base ya está medida (**46 LEDs**, U `[17, 12, 17]`). La zona Aura sigue configurada en 120 LEDs por header (máximo del canal); la tira usa `strip.leds` y rellena con negro. El largo real de cada anillo del hub sigue sin medir (los 4 comparten el mismo stream ARGB según el hub; se pueden probar con un patrón).
 - **OpenRGB 1.1 vs Pipeline**: con el release 1.1 el firmware `AULA3-AR32-0309` no mapea bien los headers ARGB (fixes en `1f90c15b` y `a3fd313e`, build pipeline `1.1+ git175`).

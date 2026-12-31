@@ -50,11 +50,15 @@
 
             <div class="light-row">
               <div class="light-meta">
-                <div class="light-title">Tira base <span class="tag">ARGB header 2</span></div>
+                <div class="light-title">Tira base <span class="tag">ARGB header 2 · U</span></div>
                 <div class="light-sub" id="stripEffects">—</div>
               </div>
               <div class="strip-wrap">
-                <div class="strip" id="stripPreview"></div>
+                <div class="strip-u" id="stripPreview" title="Vista desde arriba: lateral izq · frente · lateral der">
+                  <div class="u-side u-left" id="stripLeft"></div>
+                  <div class="u-front" id="stripFront"></div>
+                  <div class="u-side u-right" id="stripRight"></div>
+                </div>
               </div>
             </div>
 
@@ -141,6 +145,18 @@
           </label>
           <label>Largo de cola (LEDs)
             <input type="number" id="cfg-strip_trail_len" min="2" max="60" step="1">
+          </label>
+          <label>LEDs reales de la tira
+            <input type="number" id="cfg-strip_leds" min="1" max="120" step="1">
+          </label>
+          <label>Tramo U · lateral izquierdo (LEDs)
+            <input type="number" id="cfg-strip_u_left" min="0" max="120" step="1">
+          </label>
+          <label>Tramo U · frente (LEDs)
+            <input type="number" id="cfg-strip_u_front" min="0" max="120" step="1">
+          </label>
+          <label>Tramo U · lateral derecho (LEDs)
+            <input type="number" id="cfg-strip_u_right" min="0" max="120" step="1">
           </label>
         </div>
       </div>

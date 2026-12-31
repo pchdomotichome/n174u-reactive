@@ -74,11 +74,15 @@ class LogicTest(unittest.TestCase):
         r = make_reactive()
         colors, ring = r.frame_colors(1.0, 0.1)
         n = int(r.cfg["openrgb"]["leds_zone"])
+        sl = int(r.cfg["strip"]["leds"])
         self.assertEqual(len(colors), 1 + 3 * n)
-        self.assertEqual(len(r.preview_strip), n)
+        self.assertEqual(len(r.preview_strip), sl)
         self.assertEqual(r.preview_rings, mod.rgb_to_hex(ring))
         # header 1 (unused) stays black
         self.assertTrue(all(c == (0, 0, 0) for c in colors[1:1 + n]))
+        # strip zone: physical LEDs first, padding beyond strip.leds stays black
+        self.assertTrue(all(c == (0, 0, 0) for c in colors[1 + n + sl:1 + 2 * n]))
+        self.assertTrue(any(max(c) > 0 for c in colors[1 + n:1 + n + sl]))
 
 
 if __name__ == "__main__":

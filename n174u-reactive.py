@@ -301,7 +301,9 @@ class Reactive:
         self.prev_t = time.monotonic()
         self.manual_flag = cfg.get("manual_flag", "/opt/n174u-reactive/MANUAL")
         self.manual = os.path.exists(self.manual_flag)
-        self.preview_strip = ["000000"] * int(cfg["openrgb"].get("leds_zone", 120))
+        zone_leds = int(cfg["openrgb"].get("leds_zone", 120))
+        strip_leds = int(cfg.get("strip", {}).get("leds", zone_leds))
+        self.preview_strip = ["000000"] * max(1, min(zone_leds, strip_leds))
         self.preview_rings = "000000"
         self.last_frame_ts = 0.0
 
@@ -334,7 +336,18 @@ class Reactive:
                 pwm = int(pwm)
                 if not 0 <= pwm <= 255:
                     return False, "pwm fuera de rango (0-255)"
-            int(new["openrgb"].get("leds_zone", 120))
+            zone_leds = int(new["openrgb"].get("leds_zone", 120))
+            scfg = new.get("strip", {})
+            if "leds" in scfg:
+                strip_leds = int(scfg["leds"])
+                if not 1 <= strip_leds <= zone_leds:
+                    return False, "strip.leds fuera de rango (1-%d)" % zone_leds
+                segs = scfg.get("u_segments")
+                if segs is not None:
+                    if (not isinstance(segs, list) or len(segs) != 3
+                            or any(int(x) < 0 for x in segs)
+                            or sum(int(x) for x in segs) != strip_leds):
+                        return False, "strip.u_segments debe ser [izq, frente, der] y sumar strip.leds"
             # numeric sanity
             for key in ("poll_interval", "fps"):
                 if key in new:
@@ -531,7 +544,8 @@ class Reactive:
 
     def frame_colors(self, now, dt):
         cfg = self.cfg
-        n = int(cfg["openrgb"].get("leds_zone", 120))
+        zone_leds = int(cfg["openrgb"].get("leds_zone", 120))
+        strip_n = max(1, min(zone_leds, int(cfg.get("strip", {}).get("leds", zone_leds))))
         temps = [g["temp"] for g in self.gpus]
         if self.cpu_temp is not None:
             temps.append(self.cpu_temp)
@@ -553,15 +567,16 @@ class Reactive:
         ring_rgb = blend(ring_idle, ring_active, self.glow)
 
         strip_idle = self._effect_strip(ecfg.get("strip_idle", "breathe"), now, t_max, False,
-                                        scfg.get("idle_brightness", 0.15), n)
+                                        scfg.get("idle_brightness", 0.15), strip_n)
         strip_active = self._effect_strip(ecfg.get("strip_active", "comet"), now, t_max, True,
-                                          scfg.get("brightness_active", 1.0), n)
+                                          scfg.get("brightness_active", 1.0), strip_n)
         strip = [blend(a, b, self.glow) for a, b in zip(strip_idle, strip_active)]
+        strip_frame = strip + [(0, 0, 0)] * (zone_leds - strip_n)
 
         self.preview_strip = [rgb_to_hex(c) for c in strip]
         self.preview_rings = rgb_to_hex(ring_rgb)
 
-        return [(0, 0, 0)] + [(0, 0, 0)] * n + strip + [ring_rgb] * n, ring_rgb
+        return [(0, 0, 0)] + [(0, 0, 0)] * zone_leds + strip_frame + [ring_rgb] * zone_leds, ring_rgb
 
     def send_frame(self, colors, now):
         if not self.or_connected or self.or_dev_id is None:
