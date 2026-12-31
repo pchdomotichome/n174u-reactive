@@ -1,0 +1,14 @@
+[Unit]
+Description=n174u reactive fan and ARGB daemon
+After=openrgb-server.service
+Wants=openrgb-server.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/n174u-reactive/n174u-reactive.py --config /opt/n174u-reactive/config.json
+Restart=on-failure
+RestartSec=2
+ExecStopPost=/opt/n174u-reactive/restore_fans.sh
+
+[Install]
+WantedBy=multi-user.target

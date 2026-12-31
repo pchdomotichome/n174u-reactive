@@ -1,0 +1,81 @@
+# Efectos y conceptos (inspirados en plugins de OpenRGB)
+
+El motor de efectos es propio (Python stdlib, sin dependencias) y trabaja en **Direct Mode** sobre las zonas ARGB controladas por OpenRGB SDK. Toma ideas del **OpenRGB Effects Plugin** y del **Hardware Sync Plugin**, adaptadas a las dos zonas activas de n174u: tira base (header 2) y anillos del hub (header 3).
+
+## Cómo se compone un frame
+
+Cada frame (≈10 fps):
+
+1. Se calcula `Tmax = max(temp GPU0, temp GPU1, CPU Tctl)` y la **paleta térmica** (`heat_stops`) da un color RGB.
+2. Se calcula `glow ∈ [0,1]` (1 si alguna GPU está en estado `active`, 0 si no), con fade de ~0.8 s.
+3. Se renderiza el **efecto idle** con el brillo idle y el **efecto activo** con el brillo activo.
+4. Se mezclan ambos por LED con `glow` (crossfade). Así el cambio idle→activo es suave y no hay saltos.
+5. El frame completo de 361 LEDs se envía por SDK: `[mainboard(1)] + [header1(120)] + [strip(120)] + [rings(120)]`.
+
+Un efecto puede ser distinto para idle y activo en cada zona (config `effects.strip_idle`, `strip_active`, `rings_idle`, `rings_active`).
+
+## Efectos disponibles
+
+| Efecto | Zonas | Qué hace | Inspiración |
+|---|---|---|---|
+| `off` | tira, anillos | Apagado | — |
+| `static` | tira, anillos | Color térmico plano × brillo | *Static* / *Fill* del Effects Plugin; *Hardware Sync* |
+| `breathe` | tira, anillos | Respiración senoidal del color térmico (`breathe_period_s`) | *Breathing* del Effects Plugin |
+| `rainbow` | tira, anillos | Arcoíris HSV: en tira gradiente espacial + desplazamiento temporal (`rainbow_speed`); en anillos tono ciclando | *Rainbow Wave* / *Spectrum Cycling* |
+| `wave` | tira | Onda de brillo sobre el color térmico que viaja a lo largo de la tira (`wave_speed`) | *Gradient Wave* / *Wavy* |
+| `comet` | tira | Cabeza brillante con cola exponencial (`trail_len`) que rebota en los extremos; `sweep_speed_leds_s`; si **las dos GPUs** están activas salen dos cometas desde extremos opuestos; núcleo mezclado con blanco | *Comet* / *Marquee* |
+| `visor` | tira | Barra rebotando tipo KITT: cola corta (≤8 LEDs) y más rápida que comet | *Visor* / *BouncingBall* |
+
+Los efectos `static`, `breathe`, `wave`, `comet` y `visor` usan la **paleta térmica** como color base (efecto tipo *Hardware Sync*: a mayor temperatura, el color avanza cian → verde → amarillo → naranja → rojo). `rainbow` es el único que ignora la paleta.
+
+## Parámetros relevantes
+
+| Clave | Dónde | Efecto |
+|---|---|---|
+| `heat_stops` | raíz | Lista `[temp, "RRGGBB"]`; interpolación lineal entre puntos. Editable en la WebUI (+/− puntos). |
+| `effects.breathe_period_s` | effects | Período de la respiración (s). |
+| `effects.rainbow_speed` | effects | Vueltas de tono por segundo. |
+| `effects.wave_speed` | effects | Velocidad de fase de la onda (rad/s). |
+| `strip.idle_brightness` / `strip.brightness_active` | strip | Escala RGB (0–1) de idle y activo. |
+| `strip.sweep_speed_leds_s` | strip | LEDs/segundo de la cabeza del cometa. |
+| `strip.trail_len` | strip | Largo de la cola (para `visor` se limita a ≤8). |
+| `rings.brightness_idle` / `rings.brightness_active` | rings | Escala RGB (0–1) para anillos. `brightness_idle: 0.22` y `brightness_active: 0.9` son el default. |
+
+### Brillo / intensidad
+
+Aura Direct no tiene un campo "brightness" fiable: la intensidad se logra **multiplicando el RGB por un factor 0–1**. Por eso en idle los LEDs usan 15–22 % del color y suben a ~90–100 % cuando hay actividad (con `glow` como interpolador).
+
+### Estados de GPU (LED Zotac)
+
+| Estado | Detección | LED |
+|---|---|---|
+| `free` | `vram_mb < gpu_leds.free_vram_mb` y no activa | `gpu_leds.free_color` (default negro) |
+| `loaded` | VRAM ≥ umbral y no activa | `gpu_leds.loaded_color` (azul tenue `12374F`) |
+| `active` | `util ≥ active_util_pct` o `power ≥ active_power_w`; se sostiene `hold_active_s` | color térmico de **esa** GPU × `active_brightness` |
+
+Las Zotac sólo tienen una zona y modos tipo Static/Breath/… (sin Direct por LED), por eso se manejan con color sólido + modo `Static`.
+
+## Conceptos tomados de los plugins
+
+- **Effects Plugin — efecto por zona + parámetros**: cada efecto tiene su propio set de parámetros (`speed`, `trail`, `period`) y se puede aplicar distinto por dispositivo. Acá se traduce en `strip_idle/active` y `rings_idle/active` con parámetros editables desde la WebUI.
+- **Effects Plugin — Direct Mode y límites del hardware**: el plugin requiere Direct Mode y recomienda no tener dos fuentes (dos efectos) sobre la misma zona. Nuestro daemon es la única fuente; por eso existe el **modo manual** que pausa el envío de frames antes de conectar OpenRGB GUI/CLI.
+- **Hardware Sync Plugin — sensores → color**: `Tmax`, `CPU Tctl` y la paleta `heat_stops` actúan como "hardware sync" simple; además se agrega la señal de actividad (util/VRAM) en vez de sólo temperatura.
+- **Visual Map Plugin — mapa visual de LEDs**: la WebUI muestra una previsualización en vivo de la tira (gradient de 120 LEDs) y de los 4 anillos, equivalente a un "LED map" para ver qué está pasando sin mirar el gabinete.
+- **HTTP Hook Plugin**: control por HTTP sin SDK. En lugar de profiles de OpenRGB se expone una API JSON propia (`/api/state`, `/api/config`, `/api/manual`) que usa la WebUI.
+- **Scheduler Plugin**: idea futura de perfiles horarios (p.ej. LEDs más tenues de noche). No implementado.
+
+## Ideas no implementadas (posibles extensiones)
+
+- **Ambilight** (espejar pantalla) y **Audio Visualizer**: requieren captura de pantalla/audio; no están en el scope de este host headless.
+- **Shaders / GLSL**: descartado por costo de cómputo y dependencias gráficas en el host.
+- **Mapeo por anillo**: si se confirma que el hub manda el mismo stream a los 4 anillos en paralelo, sólo se ve la primera parte de la zona; se puede reducir `leds_zone` al largo real de un anillo (o medir el largo de la tira). Pendiente de medición.
+- **Perfiles**: guardar/cargar presets de efectos (WebUI: agregar select + endpoints). Hoy el "perfil" es `config.json`.
+- **Sync con reproducción de GPU**: distinguir *prefill* vs *decode* o modelos distintos por proceso (`nvidia-smi --query-compute-apps`) para color más rico por GPU; hoy el estado es `free/loaded/active` + temperatura.
+- **Notificaciones / apagado**: atar el APM/suspensión o el botón del hub al Apagado (Aura suele ofrecer "shutdown mode").
+
+## Notas de hardware / límites
+
+- **Zona `Aura Mainboard` (1 LED)**: el firmware la reporta pero la ProArt B650-CREATOR no tiene LEDs RGB onboard (sólo Q-LED, FlashBack, 8-pin y LAN). Se deja negra.
+- **Hub de fans**: 4 coolers comparten `pwm6` (`CHA_FAN4`) y no devuelven tach; la velocidad es de lazo abierto (config `curve`). Su ARGB se sincroniza con la mother manteniendo apretado el botón LED ~3 s (y Aura ON en BIOS).
+- **Largo real de tira/anillos**: la zona Aura se configuró en 120 LEDs por header (máximo del canal). Si la tira física tiene menos LEDs, el efecto usa igual 120 posiciones; se puede ajustar `leds_zone` cuando se mida el largo real.
+- **OpenRGB 1.1 vs Pipeline**: con el release 1.1 el firmware `AULA3-AR32-0309` no mapea bien los headers ARGB (fixes en `1f90c15b` y `a3fd313e`, build pipeline `1.1+ git175`).

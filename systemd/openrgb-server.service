@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenRGB SDK server (headless)
+After=network.target
+
+[Service]
+Type=simple
+Environment=QT_QPA_PLATFORM=offscreen
+ExecStart=/opt/openrgb/OpenRGB.AppImage --server --server-host 0.0.0.0 --server-port 6742
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

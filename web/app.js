@@ -1,0 +1,467 @@
+const $ = (id) => document.getElementById(id);
+
+const STRIP_EFFECTS = [
+  ["off", "off — apagado"],
+  ["static", "static — color térmico fijo"],
+  ["breathe", "breathe — respiración"],
+  ["rainbow", "rainbow — arcoíris"],
+  ["wave", "wave — onda térmica"],
+  ["comet", "comet — barrido con cola"],
+  ["visor", "visor — barra rebotando"],
+];
+const RING_EFFECTS = [
+  ["off", "off — apagado"],
+  ["static", "static — color térmico fijo"],
+  ["breathe", "breathe — respiración"],
+  ["rainbow", "rainbow — arcoíris"],
+];
+const GPU_SLOTS = {0: "PCI_2", 1: "PCI_1"};
+const STATE_LABELS = {free: "LIBRE", loaded: "MODELO CARGADO", active: "ACTIVA", unknown: "—"};
+
+let cfg = null;
+let lastState = null;
+let activeTab = "panel";
+let loadingForms = false;
+let dirty = false;
+let toastTimer = null;
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const txt = await r.text();
+  let data = null;
+  try { data = txt ? JSON.parse(txt) : null; } catch (e) { data = null; }
+  if (!r.ok) throw new Error((data && data.error) || ("HTTP " + r.status));
+  return data;
+}
+
+function toast(msg, err) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.toggle("err", !!err);
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2800);
+}
+
+function hexToRgba(hex, a) {
+  const h = String(hex || "000000").replace("#", "");
+  const r = parseInt(h.slice(0, 2), 16) || 0;
+  const g = parseInt(h.slice(2, 4), 16) || 0;
+  const b = parseInt(h.slice(4, 6), 16) || 0;
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+function fmtUptime(sec) {
+  sec = Math.floor(sec || 0);
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m ${sec % 60}s`;
+}
+
+/* ------------------------------------------------------------- tabs -------- */
+function setTab(name) {
+  activeTab = name;
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + name));
+  $("saveBar").classList.toggle("visible", name !== "panel");
+  if (name !== "panel" && !cfg) loadConfig();
+}
+
+document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => setTab(b.dataset.tab)));
+
+/* ------------------------------------------------------------- config ------ */
+function fillSelect(el, options, val) {
+  el.innerHTML = "";
+  options.forEach(([v, label]) => {
+    const o = document.createElement("option");
+    o.value = v; o.textContent = label;
+    el.appendChild(o);
+  });
+  el.value = val;
+}
+
+function setVal(id, val) {
+  const el = $(id);
+  if (!el) return;
+  if (el.type === "checkbox") el.checked = !!val;
+  else el.value = val;
+  if (el.type === "range") updateRangeLabel(id);
+}
+
+function updateRangeLabel(id) {
+  const map = {
+    "cfg-strip_idle_brightness": "v-strip_idle_b",
+    "cfg-strip_brightness_active": "v-strip_active_b",
+    "cfg-rings_brightness_idle": "v-rings_idle_b",
+    "cfg-rings_brightness_active": "v-rings_active_b",
+    "cfg-gpu_active_brightness": "v-gpu_active_b",
+  };
+  const span = $(map[id]);
+  if (span) span.textContent = Math.round(parseFloat($(id).value) * 100) + "%";
+}
+
+function addOptionRow(container, opts) {
+  const row = document.createElement("div");
+  row.className = "row";
+  row.innerHTML = `
+    <input type="number" class="w-temp temp" step="1" min="-20" max="120">
+    <input type="color" class="color-in color">
+    <input type="text" class="hex-in hex" maxlength="6" spellcheck="false">
+    <button class="del" type="button" title="Eliminar">✕</button>`;
+  row.querySelector(".temp").value = opts.temp;
+  row.querySelector(".color").value = "#" + opts.hex;
+  row.querySelector(".hex").value = opts.hex;
+  row.querySelector(".color").addEventListener("input", (e) => {
+    const h = e.target.value.slice(1).toUpperCase();
+    row.querySelector(".hex").value = h;
+    row.querySelector(".hex").dataset.syncing = "1";
+    markDirty();
+  });
+  row.querySelector(".hex").addEventListener("input", (e) => {
+    const h = e.target.value.replace("#", "").toUpperCase().replace(/[^0-9A-F]/g, "").slice(0, 6);
+    e.target.value = h;
+    if (h.length === 6) row.querySelector(".color").value = "#" + h;
+    markDirty();
+  });
+  row.querySelector(".temp").addEventListener("input", markDirty);
+  row.querySelector(".del").addEventListener("click", () => {
+    if (container.children.length > 2) { row.remove(); markDirty(); }
+    else toast("Mínimo 2 puntos", true);
+  });
+  container.appendChild(row);
+}
+
+function addCurveRow(container, temp, pwm) {
+  const row = document.createElement("div");
+  row.className = "row";
+  row.innerHTML = `
+    <input type="number" class="w-temp temp" step="1" min="20" max="110">
+    <input type="number" class="w-pwm pwm" step="1" min="0" max="255">
+    <button class="del" type="button" title="Eliminar">✕</button>`;
+  row.querySelector(".temp").value = temp;
+  row.querySelector(".pwm").value = pwm;
+  row.querySelector(".temp").addEventListener("input", markDirty);
+  row.querySelector(".pwm").addEventListener("input", markDirty);
+  row.querySelector(".del").addEventListener("click", () => {
+    if (container.children.length > 2) { row.remove(); markDirty(); }
+    else toast("Mínimo 2 puntos", true);
+  });
+  container.appendChild(row);
+}
+
+function populateForms() {
+  loadingForms = true;
+  const e = cfg.effects;
+  fillSelect($("fx-strip_idle"), STRIP_EFFECTS, e.strip_idle);
+  fillSelect($("fx-strip_active"), STRIP_EFFECTS, e.strip_active);
+  fillSelect($("fx-rings_idle"), RING_EFFECTS, e.rings_idle);
+  fillSelect($("fx-rings_active"), RING_EFFECTS, e.rings_active);
+  setVal("cfg-fx_breathe_period_s", e.breathe_period_s);
+  setVal("cfg-fx_rainbow_speed", e.rainbow_speed);
+  setVal("cfg-fx_wave_speed", e.wave_speed);
+
+  setVal("cfg-strip_idle_brightness", cfg.strip.idle_brightness);
+  setVal("cfg-strip_brightness_active", cfg.strip.brightness_active);
+  setVal("cfg-strip_sweep_speed_leds_s", cfg.strip.sweep_speed_leds_s);
+  setVal("cfg-strip_trail_len", cfg.strip.trail_len);
+  setVal("cfg-rings_brightness_idle", cfg.rings.brightness_idle);
+  setVal("cfg-rings_brightness_active", cfg.rings.brightness_active);
+
+  const stops = $("heatStops");
+  stops.innerHTML = "";
+  cfg.heat_stops.forEach(([t, c]) => addOptionRow(stops, {temp: t, hex: c}));
+  const curve = $("fanCurve");
+  curve.innerHTML = "";
+  cfg.fans.curve.forEach(([t, p]) => addCurveRow(curve, t, p));
+
+  setVal("cfg-fans_enabled", cfg.fans.enabled);
+  setVal("cfg-fans_case_pwm", cfg.fans.case_pwm);
+  setVal("cfg-fans_cpu_pwm", cfg.fans.cpu_pwm);
+  setVal("cfg-fans_pwm_deadband", cfg.fans.pwm_deadband);
+  setVal("cfg-fans_smooth_fall_c_per_s", cfg.fans.smooth_fall_c_per_s);
+  setVal("cfg-cpu_boost_enabled", cfg.fans.cpu_boost.enabled);
+  setVal("cfg-cpu_boost_temp", cfg.fans.cpu_boost.gpu_temp_c);
+
+  const g = cfg.gpu_leds;
+  setVal("cfg-gpu_leds_enabled", g.enabled);
+  setVal("cfg-gpu_free_vram_mb", g.free_vram_mb);
+  setVal("cfg-gpu_active_util_pct", g.active_util_pct);
+  setVal("cfg-gpu_active_power_w", g.active_power_w);
+  setVal("cfg-gpu_hold_active_s", g.hold_active_s);
+  setVal("cfg-gpu_free_color", "#" + g.free_color.replace("#", ""));
+  setVal("cfg-gpu_loaded_color", "#" + g.loaded_color.replace("#", ""));
+  setVal("cfg-gpu_active_brightness", g.active_brightness);
+  setVal("cfg-poll_interval", cfg.poll_interval);
+  setVal("cfg-fps", cfg.fps);
+  $("connInfo").textContent =
+    `OpenRGB SDK ${cfg.openrgb.host}:${cfg.openrgb.port} · device ${cfg.openrgb.device_index} · ${cfg.openrgb.leds_zone} LEDs/zona` +
+    ` · Web ${cfg.web.host}:${cfg.web.port} · manual_flag=${cfg.manual_flag}`;
+  updateEffectHints();
+  loadingForms = false;
+  setDirty(false);
+}
+
+function updateEffectHints() {
+  if (!cfg) return;
+  $("stripEffects").textContent = `idle: ${cfg.effects.strip_idle} · activo: ${cfg.effects.strip_active}`;
+  $("ringEffects").textContent = `idle: ${cfg.effects.rings_idle} · activo: ${cfg.effects.rings_active}`;
+}
+
+function markDirty() {
+  if (loadingForms) return;
+  setDirty(true);
+  updateEffectHints();
+}
+
+function setDirty(v) {
+  dirty = v;
+  const st = $("saveStatus");
+  st.textContent = v ? "Cambios sin guardar" : "Sin cambios";
+  st.className = "save-status" + (v ? "" : "");
+}
+
+function collectConfig() {
+  const c = JSON.parse(JSON.stringify(cfg));
+  c.effects.strip_idle = $("fx-strip_idle").value;
+  c.effects.strip_active = $("fx-strip_active").value;
+  c.effects.rings_idle = $("fx-rings_idle").value;
+  c.effects.rings_active = $("fx-rings_active").value;
+  c.effects.breathe_period_s = parseFloat($("cfg-fx_breathe_period_s").value);
+  c.effects.rainbow_speed = parseFloat($("cfg-fx_rainbow_speed").value);
+  c.effects.wave_speed = parseFloat($("cfg-fx_wave_speed").value);
+
+  c.strip.idle_brightness = parseFloat($("cfg-strip_idle_brightness").value);
+  c.strip.brightness_active = parseFloat($("cfg-strip_brightness_active").value);
+  c.strip.sweep_speed_leds_s = parseFloat($("cfg-strip_sweep_speed_leds_s").value);
+  c.strip.trail_len = parseInt($("cfg-strip_trail_len").value, 10);
+  c.rings.brightness_idle = parseFloat($("cfg-rings_brightness_idle").value);
+  c.rings.brightness_active = parseFloat($("cfg-rings_brightness_active").value);
+
+  c.heat_stops = Array.from($("heatStops").children).map(row => [
+    parseFloat(row.querySelector(".temp").value),
+    row.querySelector(".hex").value.toUpperCase()
+  ]);
+  c.fans.curve = Array.from($("fanCurve").children).map(row => [
+    parseFloat(row.querySelector(".temp").value),
+    parseInt(row.querySelector(".pwm").value, 10)
+  ]);
+
+  c.fans.enabled = $("cfg-fans_enabled").checked;
+  c.fans.case_pwm = parseInt($("cfg-fans_case_pwm").value, 10);
+  c.fans.cpu_pwm = parseInt($("cfg-fans_cpu_pwm").value, 10);
+  c.fans.pwm_deadband = parseInt($("cfg-fans_pwm_deadband").value, 10);
+  c.fans.smooth_fall_c_per_s = parseFloat($("cfg-fans_smooth_fall_c_per_s").value);
+  c.fans.cpu_boost.enabled = $("cfg-cpu_boost_enabled").checked;
+  c.fans.cpu_boost.gpu_temp_c = parseFloat($("cfg-cpu_boost_temp").value);
+
+  const g = c.gpu_leds;
+  g.enabled = $("cfg-gpu_leds_enabled").checked;
+  g.free_vram_mb = parseFloat($("cfg-gpu_free_vram_mb").value);
+  g.active_util_pct = parseFloat($("cfg-gpu_active_util_pct").value);
+  g.active_power_w = parseFloat($("cfg-gpu_active_power_w").value);
+  g.hold_active_s = parseFloat($("cfg-gpu_hold_active_s").value);
+  g.free_color = $("cfg-gpu_free_color").value.slice(1).toUpperCase();
+  g.loaded_color = $("cfg-gpu_loaded_color").value.slice(1).toUpperCase();
+  g.active_brightness = parseFloat($("cfg-gpu_active_brightness").value);
+  c.poll_interval = parseFloat($("cfg-poll_interval").value);
+  c.fps = parseInt($("cfg-fps").value, 10);
+  return c;
+}
+
+async function loadConfig() {
+  try {
+    cfg = await api("/api/config");
+    populateForms();
+  } catch (e) {
+    toast("No pude cargar config: " + e.message, true);
+  }
+}
+
+async function saveConfig() {
+  if (!cfg) return;
+  const payload = collectConfig();
+  try {
+    await api("/api/config", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload),
+    });
+    cfg = payload;
+    setDirty(false);
+    $("saveStatus").textContent = "Guardado ✓";
+    $("saveStatus").className = "save-status ok";
+    updateEffectHints();
+    toast("Configuración guardada y aplicada");
+  } catch (e) {
+    $("saveStatus").textContent = "Error: " + e.message;
+    $("saveStatus").className = "save-status err";
+    toast("Error al guardar: " + e.message, true);
+  }
+}
+
+/* ------------------------------------------------------------- state ------- */
+function renderGpuCards(state) {
+  const wrap = $("gpuCards");
+  if (!state.gpus || state.gpus.length === 0) {
+    wrap.innerHTML = `<div class="hint">Sin datos de nvidia-smi</div>`;
+    return;
+  }
+  wrap.innerHTML = state.gpus.map(g => {
+    const st = g.state || "unknown";
+    const slot = GPU_SLOTS[g.index] || "";
+    const vramGb = (g.vram_mb / 1024).toFixed(1);
+    const util = Math.max(0, Math.min(100, g.util || 0));
+    const led = g.led || "000000";
+    return `
+    <div class="gpu-card">
+      <div class="gpu-top">
+        <div class="gpu-name">GPU${g.index} <span class="slot">${slot}</span></div>
+        <span class="state-pill ${st}">${STATE_LABELS[st] || st}</span>
+      </div>
+      <div class="gpu-temp-row">
+        <div class="gpu-temp mono">${Math.round(g.temp)}<span>°C</span></div>
+        <div style="margin-left:auto" class="led-wrap" title="Color LED GPU (${led})">
+          <span class="mono small">LED</span>
+          <span class="led-swatch" style="background:#${led};box-shadow:0 0 10px ${hexToRgba(led, 0.55)}"></span>
+        </div>
+      </div>
+      <div class="gpu-bars">
+        <div class="mini-label"><span>util</span><span>${util.toFixed(0)}%</span></div>
+        <div class="meter"><div class="meter-fill warm" style="width:${util}%"></div></div>
+        <div class="lef"></div>
+      </div>
+      <div class="gpu-foot">
+        <span>${(g.power_w || 0).toFixed(0)} W</span>
+        <span>VRAM ${vramGb} GiB</span>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function renderLighting(state) {
+  const l = state.lighting || {};
+  const strip = l.strip || [];
+  if (strip.length) {
+    const step = Math.max(1, Math.floor(strip.length / 40));
+    const stops = [];
+    for (let i = 0; i < strip.length; i += step) {
+      stops.push(`#${strip[i]} ${(i / (strip.length - 1) * 100).toFixed(1)}%`);
+    }
+    stops.push(`#${strip[strip.length - 1]} 100%`);
+    $("stripPreview").style.background = `linear-gradient(90deg, ${stops.join(",")})`;
+  }
+  const ring = l.rings || "000000";
+  document.querySelectorAll("#ringsPreview .ring-dot").forEach(el => {
+    el.style.borderColor = `#${ring}`;
+    el.style.boxShadow = `0 0 16px ${hexToRgba(ring, 0.65)}`;
+  });
+  $("lightHint").textContent = state.manual ? "manual · LEDs pausados" : (l.or_connected ? "reactivo · en vivo" : "OpenRGB desconectado");
+}
+
+function renderPanel(state) {
+  lastState = state;
+  const l = state.lighting || {};
+  const fans = state.fans || {};
+
+  $("uptimeChip").textContent = "up " + fmtUptime(state.uptime_s);
+  $("updateChip").textContent = "en vivo · " + new Date().toLocaleTimeString("es-AR", {hour12: false});
+
+  const mb = $("manualBtn");
+  mb.textContent = state.manual ? "Manual LEDs: ON · click para reanudar" : "Manual LEDs: OFF · click para pausar";
+  mb.classList.toggle("active", !!state.manual);
+
+  renderGpuCards(state);
+  renderLighting(state);
+
+  $("tmaxValue").textContent = state.tmax != null ? Math.round(state.tmax) + "°" : "—";
+  $("cpuTemp").textContent = state.cpu_temp != null ? state.cpu_temp.toFixed(1) + " °C" : "—";
+  $("systin").textContent = state.systin != null ? state.systin.toFixed(1) + " °C" : "—";
+  $("glowVal").textContent = (l.glow != null ? l.glow.toFixed(2) : "—");
+  $("glowBar").style.width = Math.round((l.glow || 0) * 100) + "%";
+
+  const fe = $("fansEnabledPill");
+  fe.textContent = fans.enabled ? "ON" : "OFF";
+  fe.className = "pill " + (fans.enabled ? "ok" : "off");
+
+  const c = fans.case || {};
+  if (c.pwm != null) {
+    $("casePwm").textContent = `${c.pwm} · ${Math.round(c.pwm / 255 * 100)}%`;
+    $("casePwmBar").style.width = Math.round(c.pwm / 255 * 100) + "%";
+  } else {
+    $("casePwm").textContent = "—"; $("casePwmBar").style.width = "0%";
+  }
+  $("casePwmMode").textContent = c.enable === 5 ? "AUTO" : c.enable === 0 ? "FULL" : c.enable === 1 ? "MANUAL" : "—";
+  $("caseRpm").textContent = c.rpm ? `${c.rpm} RPM` : "sin tach (hub)";
+
+  const p = fans.cpu || {};
+  if (p.pwm != null) {
+    $("cpuPwm").textContent = `${p.pwm} · ${Math.round(p.pwm / 255 * 100)}%`;
+    $("cpuPwmBar").style.width = Math.round(p.pwm / 255 * 100) + "%";
+  } else {
+    $("cpuPwm").textContent = "—"; $("cpuPwmBar").style.width = "0%";
+  }
+  $("cpuPwmMode").textContent = p.enable === 5 ? "AUTO BIOS" : (p.enable === 1 && p.pwm >= 250) ? "BOOST FULL" : p.enable === 1 ? "MANUAL" : "—";
+  $("cpuRpm").textContent = p.rpm ? `${p.rpm} RPM` : "—";
+
+  if (cfg) updateEffectHints();
+}
+
+async function pollState() {
+  try {
+    const state = await api("/api/state");
+    renderPanel(state);
+  } catch (e) {
+    $("updateChip").textContent = "sin conexión";
+  } finally {
+    setTimeout(pollState, 1000);
+  }
+}
+
+/* ------------------------------------------------------------- events ------ */
+async function toggleManual() {
+  const cur = lastState && lastState.manual;
+  try {
+    await api("/api/manual", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({enabled: !cur}),
+    });
+    toast(!cur ? "Modo manual ON: LEDs reactivos pausados" : "Modo manual OFF: LEDs reactivos reanudados");
+  } catch (e) {
+    toast("Error: " + e.message, true);
+  }
+}
+
+$("manualBtn").addEventListener("click", toggleManual);
+$("saveBtn").addEventListener("click", saveConfig);
+$("reloadBtn").addEventListener("click", loadConfig);
+$("addStopBtn").addEventListener("click", () => {
+  const rows = $("heatStops").children;
+  const lastT = rows.length ? parseFloat(rows[rows.length - 1].querySelector(".temp").value) : 45;
+  addOptionRow($("heatStops"), {temp: Math.min(120, lastT + 5), hex: "FFFFFF"});
+  markDirty();
+});
+$("addCurveBtn").addEventListener("click", () => {
+  const rows = $("fanCurve").children;
+  const last = rows.length ? rows[rows.length - 1] : null;
+  const t = last ? parseFloat(last.querySelector(".temp").value) + 5 : 50;
+  const p = last ? parseInt(last.querySelector(".pwm").value, 10) : 100;
+  addCurveRow($("fanCurve"), Math.min(110, t), Math.min(255, p));
+  markDirty();
+});
+
+["effects", "fans", "gpu"].forEach(v => {
+  const sec = $("view-" + v);
+  sec.addEventListener("input", (ev) => {
+    if (ev.target.type === "range") updateRangeLabel(ev.target.id);
+    markDirty();
+  });
+  sec.addEventListener("change", markDirty);
+});
+
+/* init */
+loadConfig();
+pollState();

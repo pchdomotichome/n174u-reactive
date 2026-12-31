@@ -1,0 +1,147 @@
+# n174u-reactive
+
+Daemon de fans + ARGB reactivo para **n174u** (Proxmox/Debian, ASUS ProArt B650-CREATOR, 2× RTX 3090 Zotac, gabinete Evolabs LUMA X EVO-320AB con 4 coolers y tira ARGB, DeepCool Assassin IV).
+
+El estado de las GPUs y las temperaturas deciden la velocidad de los ventiladores y el color/efecto de las luces. Incluye WebUI local y modo manual para usar OpenRGB GUI/CLI sin conflicto.
+
+## Qué hace
+
+| Zona | Hardware | Comportamiento |
+|---|---|---|
+| LED GPU0 / GPU1 | Zotac RTX 3090 (I2C vía OpenRGB) | **Libre** (VRAM < umbral): apagada · **Modelo cargado** (VRAM ≥ umbral): azul tenue · **Activa** (util ≥ 10 % o potencia ≥ 150 W, hold configurable): color térmico según temperatura |
+| Anillos de los 4 coolers | Hub del case en `ADD_GEN2_3` → OpenRGB zona 3 (120 LEDs) | Efecto idle + efecto activo, paleta térmica de `Tmax(GPU, CPU)`; brillo idle/activo y blending suave |
+| Tira base | `ADD_GEN2_2` → OpenRGB zona 2 (120 LEDs) | Efecto idle + activo (por defecto: `breathe` tenue → `comet` tipo barrido cuando hay GPU activa; doble cometa si ambas GPUs están activas) |
+| Fan caja (4 coolers) | Hub PWM en `CHA_FAN4` → nct6799 `pwm6` | Curva PWM por temperatura `max(GPU, CPU)`, subida inmediata y bajada suave; sin tach (el hub no lo devuelve) |
+| Fan CPU (Assassin IV ×2) | `CPU_FAN` → nct6799 `pwm2` | Auto BIOS en reposo; **full 255** mientras haya GPU activa o > umbral de temperatura GPU; al volver, `enable=5` (auto) |
+
+Efectos disponibles en tira: `off`, `static`, `breathe`, `rainbow`, `wave`, `comet`, `visor`.
+Efectos disponibles en anillos: `off`, `static`, `breathe`, `rainbow`.
+Ver [docs/EFFECTS.md](docs/EFFECTS.md) para el detalle y las ideas tomadas de los plugins de OpenRGB.
+
+## Requisitos
+
+- Host con kernel `nct6775` (hwmon `nct6799`), `nvidia-smi` funcionando.
+- **OpenRGB Pipeline** (probado con `1.1+ git175`, build 2026-12-27). El release 1.1 no sirve con el firmware ASUS `AULA3-AR32-0309`: el fix está en los commits `1f90c15b` y `a3fd313e` (posteriores a 1.1). AppImage instalado en `/opt/openrgb/OpenRGB.AppImage`, wrapper `/usr/local/bin/openrgb`.
+- Las zonas ARGB de Aura deben tener tamaño configurado. Si se parte de cero:
+  `openrgb -d 2 -z 1 -sz 120 -z 2 -sz 120 -z 3 -sz 120` (se guarda en `~/.config/OpenRGB/Configuration.json`). Las zonas ARGB de Aura nacen con 0 LEDs y sin esto no se envía color.
+- Python 3 (sólo biblioteca estándar). No requiere pip.
+
+## Mapeo de hardware de referencia
+
+- OpenRGB device `2` = ASUS ProArt B650-CREATOR (`AULA3-AR32-0309`, `/dev/hidraw2`).
+  - zona 0: `Aura Mainboard` (1 LED; la ProArt B650-CREATOR **no tiene LEDs RGB onboard**, sólo Q-LED/FlashBack/8-pin/LAN que no son Aura; se deja apagada)
+  - zona 1: `Addressable RGB Header 1` (libre)
+  - zona 2: `Addressable RGB Header 2` → **tira LED de la base**
+  - zona 3: `Addressable RGB Header 3` (`ADD_GEN2_3`) → **hub del case → 4 anillos**
+  - Total LEDs enviados: 1 + 120 + 120 + 120 = 361.
+- OpenRGB devices `0` / `1` = Zotac RTX 3090 (slot físico `PCI_2` / `PCI_1`).
+- nct6799 (por nombre, el índice hwmon cambia): `fan2`/`pwm2` = CPU_FAN; `fan6`/`pwm6` = CHA_FAN4 (hub 4 coolers).
+- El hub del case recibe alimentación SATA, ARGB 3-pin 5V al `ADD_GEN2_3` y la señal PWM por `CHA_FAN4`; para sincronizar su ARGB con la mother hay que mantener apretado el botón LED del gabinete ~3 s. BIOS: Aura debe estar **ON**.
+
+## Estructura del repo
+
+```
+n174u-reactive.py      daemon (fans + efectos + WebUI/API embebida)
+config.json            configuración por defecto (umbrales, efectos, curvas, paleta)
+restore_fans.sh        devuelve pwm6 y pwm2 a auto (ExecStopPost)
+web/                   WebUI: index.html, style.css, app.js (sin dependencias)
+systemd/               openrgb-server.service, n174u-reactive.service
+tests/test_logic.py    self-check de lógica (sin hardware)
+docs/EFFECTS.md        efectos y referencias a plugins de OpenRGB
+docs/ARENA_REVIEW_PROMPT.md  prompt listo para revisión externa (Arena)
+```
+
+## Instalación en n174u
+
+```sh
+# 1. OpenRGB Pipeline (una vez)
+#    descargar artifact master Linux amd64 AppImage de OpenRGB y dejarlo en:
+#    /opt/openrgb/OpenRGB.AppImage (chmod +x)
+#    wrapper /usr/local/bin/openrgb:
+#    exec env QT_QPA_PLATFORM=offscreen /opt/openrgb/OpenRGB.AppImage "$@"
+#    dependencias: libegl1 libglx0 libgl1 libopengl0
+
+# 2. Copiar proyecto
+cp n174u-reactive.py config.json restore_fans.sh /opt/n174u-reactive/
+mkdir -p /opt/n174u-reactive/web && cp web/* /opt/n174u-reactive/web/
+chmod +x /opt/n174u-reactive/n174u-reactive.py /opt/n174u-reactive/restore_fans.sh
+
+# 3. Servicios
+cp systemd/*.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now openrgb-server.service n174u-reactive.service
+# si existía el viejo fan-gpu-daemon.service:
+# systemctl disable --now fan-gpu-daemon.service
+```
+
+El daemon escribe la config de forma atómica en `/opt/n174u-reactive/config.json`. `ExecStopPost` y el handler de SIGTERM restauran los fans a modo automático.
+
+## WebUI
+
+- URL: `http://<ip-del-host>:8090` (por defecto bind `0.0.0.0`, configurable en `web.host` / `web.port`).
+- Pestañas: **Panel** (estado en vivo, preview de LEDs y fans), **Efectos**, **Ventilación**, **GPU & General**. Guardar cambios escribe el JSON y se aplica en caliente (los cambios de endpoint OpenRGB reconectan; los de `web.*` requieren reiniciar).
+- **Modo manual**: botón en el header o `touch /opt/n174u-reactive/MANUAL` → pausa LEDs reactivos (los fans siguen). `rm /opt/n174u-reactive/MANUAL` para reanudar.
+- Preview de la tira: se arma un `linear-gradient` con los 120 colores que el daemon está por mandar; anillos con `border-color` + glow.
+
+### API
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| GET | `/api/state` | Estado en vivo: GPUs, temps, fans (enable/pwm/rpm), glow, preview de LEDs |
+| GET | `/api/config` | Configuración actual (JSON) |
+| POST | `/api/config` | Reemplaza la config completa (valida secciones/efectos/colores/curva), guarda y aplica |
+| POST | `/api/manual` | `{"enabled": true|false}` crea/borra el flag de modo manual |
+
+Ejemplo de control remoto manual (mientras el daemon está en modo manual):
+
+```sh
+# OpenRGB GUI en tu PC: pestaña SDK Client -> host 192.168.1.174, port 6742 -> Connect
+# o por CLI en n174u:
+openrgb -d 2 -z 2 -m Direct -c FF6600        # tira base
+openrgb -d 2 -z 3 -m Direct -c 00A8FF        # anillos case (hub)
+openrgb -d 0 -m Static -c FF00FF             # LED GPU0
+```
+
+> **Seguridad:** ni el WebUI (8090) ni el OpenRGB SDK (6742) tienen autenticación. Están pensados para LAN/Tailscale; si se exponen fuera, ponerlos detrás de un proxy con auth o cerrar los puertos. `openrgb-server.service` escucha en `0.0.0.0` porque el pedido fue usar OpenRGB GUI desde la PC; si no se usa, cambiar a `127.0.0.1`.
+
+## Configuración (config.json)
+
+| Sección | Claves | Notas |
+|---|---|---|
+| raíz | `poll_interval`, `fps`, `manual_flag` | muestreo (~1 s) y refresco de animación (~10 fps) |
+| `heat_stops` | `[[temp, "RRGGBB"], …]` | paleta térmica (interpolación lineal RGB) |
+| `web` | `host`, `port` | WebUI embebida |
+| `openrgb` | `host`, `port`, `device_index`, `leds_zone` | SDK server; `device_index: 2` es ASUS; `leds_zone: 120` |
+| `effects` | `strip_idle`, `strip_active`, `rings_idle`, `rings_active`, `breathe_period_s`, `rainbow_speed`, `wave_speed` | ver docs/EFFECTS.md |
+| `gpu_leds` | `enabled`, `free_vram_mb`, `active_util_pct`, `active_power_w`, `hold_active_s`, `free_color`, `loaded_color`, `active_brightness` | estados por GPU |
+| `rings` / `strip` | `brightness_idle`, `brightness_active` / `idle_brightness`, `brightness_active`, `sweep_speed_leds_s`, `trail_len` | brillo por escala RGB (0–1) |
+| `fans` | `enabled`, `case_pwm`, `cpu_pwm`, `curve`, `pwm_deadband`, `smooth_fall_c_per_s`, `cpu_boost.enabled`, `cpu_boost.gpu_temp_c` | `curve` = `[[temp, pwm], …]` |
+
+Notas de calibración:
+- `pwm` en nct6775 es 0–255; `20` es ~8 % de duty, no 20 %. Los coolers del case tienen piso ~600 RPM (spec 600–1600).
+- En modo manual (`enable=1`) la calibración/curvas Q-Fan de BIOS no aplican; sólo afectan al modo auto (`enable=5`).
+- GPU0 con `ninfer-serve` y modelo cargado en idle puede marcar 80–120 W con util 0 %; con ese valor `active_power_w: 150` evita falsos positivos. Bajo carga real se ve util 99 % / ~260 W.
+- El hub no devuelve tachómetro: `fan6_input` siempre 0. Los 4 coolers comparten el mismo PWM y (probablemente) el mismo stream ARGB.
+
+## Inspiración
+
+- **OpenRGB** (SDK/protocolo ORGB, `AsusAuraMainboardController`, `NetworkProtocol.h`).
+- **OpenRGB Effects Plugin** (efectos `comet/visor`, `breathing`, `rainbow wave`, `spectrum cycling`, `wavy`; la idea de aplicar efectos distintos por dispositivo/zona).
+- **OpenRGB Hardware Sync Plugin** (sensores de hardware → color/estado).
+- **OpenRGB Visual Map Plugin** (el preview unificado de LEDs de la WebUI).
+- **OpenRGB HTTP Hook Plugin** (control por HTTP; acá derivó en la API JSON propia).
+- **openrgb-python** de jath03 (referencia de layout de paquetes SDK; no se vendoriza código).
+
+Ver [docs/EFFECTS.md](docs/EFFECTS.md).
+
+## Tests
+
+```sh
+python3 tests/test_logic.py
+```
+
+Cubren interpolación de curva, paleta térmica, hex, efectos y armado de frame (sin tocar hardware).
+
+## Revisión externa
+
+El prompt para Arena está en [docs/ARENA_REVIEW_PROMPT.md](docs/ARENA_REVIEW_PROMPT.md) y como issue en el repo.

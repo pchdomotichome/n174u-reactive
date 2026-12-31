@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>n174u · Reactive Control</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo"></div>
+      <div>
+        <h1>n174u <span class="sep">·</span> Reactive Control</h1>
+        <p class="sub">ProArt B650-CREATOR · RTX 3090 ×2 · Evolabs LUMA X</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="chip" id="uptimeChip">—</span>
+      <span class="chip" id="updateChip">—</span>
+      <button class="btn btn-manual" id="manualBtn" type="button">Manual LEDs: —</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="panel">Panel</button>
+    <button class="tab" data-tab="effects">Efectos</button>
+    <button class="tab" data-tab="fans">Ventilación</button>
+    <button class="tab" data-tab="gpu">GPU &amp; General</button>
+  </nav>
+
+  <main>
+    <!-- ======================= PANEL ======================= -->
+    <section id="view-panel" class="view active">
+      <div class="layout">
+        <div class="col-main">
+          <div class="card">
+            <div class="card-head">
+              <h2>GPUs</h2>
+              <span class="hint" id="gpuHint">—</span>
+            </div>
+            <div class="gpu-grid" id="gpuCards"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Iluminación</h2>
+              <span class="hint" id="lightHint">—</span>
+            </div>
+
+            <div class="light-row">
+              <div class="light-meta">
+                <div class="light-title">Tira base <span class="tag">ARGB header 2</span></div>
+                <div class="light-sub" id="stripEffects">—</div>
+              </div>
+              <div class="strip-wrap">
+                <div class="strip" id="stripPreview"></div>
+              </div>
+            </div>
+
+            <div class="light-row">
+              <div class="light-meta">
+                <div class="light-title">Anillos case <span class="tag">hub · ARGB header 3</span></div>
+                <div class="light-sub" id="ringEffects">—</div>
+              </div>
+              <div class="rings" id="ringsPreview">
+                <div class="ring-dot"></div>
+                <div class="ring-dot"></div>
+                <div class="ring-dot"></div>
+                <div class="ring-dot"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="col-side">
+          <div class="card">
+            <div class="card-head"><h2>Termómetro</h2></div>
+            <div class="tmax-wrap">
+              <div class="tmax-value mono" id="tmaxValue">—</div>
+              <div class="tmax-label">T<sub>max</sub> · GPU / CPU</div>
+            </div>
+            <div class="kv"><span>CPU Tctl</span><span class="mono" id="cpuTemp">—</span></div>
+            <div class="kv"><span>Placa SYSTIN</span><span class="mono" id="systin">—</span></div>
+            <div class="kv"><span>Actividad (glow)</span><span class="mono" id="glowVal">—</span></div>
+            <div class="meter"><div class="meter-fill accent" id="glowBar"></div></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Fans</h2>
+              <span class="pill" id="fansEnabledPill">—</span>
+            </div>
+            <div class="fan-block">
+              <div class="fan-head"><span>Caja · hub <span class="tag">pwm6</span></span><span class="mono" id="casePwm">—</span></div>
+              <div class="meter"><div class="meter-fill" id="casePwmBar"></div></div>
+              <div class="fan-foot"><span id="casePwmMode">—</span><span class="mono" id="caseRpm">—</span></div>
+            </div>
+            <div class="fan-block">
+              <div class="fan-head"><span>CPU · Assassin IV <span class="tag">pwm2</span></span><span class="mono" id="cpuPwm">—</span></div>
+              <div class="meter"><div class="meter-fill" id="cpuPwmBar"></div></div>
+              <div class="fan-foot"><span id="cpuPwmMode">—</span><span class="mono" id="cpuRpm">—</span></div>
+            </div>
+          </div>
+
+          <div class="card callout">
+            <p><strong>Modo manual:</strong> pausa solo los LEDs reactivos (los fans siguen funcionando) para poder usar OpenRGB GUI/CLI sin que el daemon pise los colores.</p>
+            <p class="mono small">touch /opt/n174u-reactive/MANUAL · rm para volver</p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ======================= EFECTOS ======================= -->
+    <section id="view-effects" class="view">
+      <div class="card">
+        <div class="card-head"><h2>Tira de la base</h2><span class="tag">ARGB header 2 · 120 LEDs</span></div>
+        <div class="form-grid">
+          <label>Efecto en idle
+            <select id="fx-strip_idle"></select>
+          </label>
+          <label>Efecto en actividad
+            <select id="fx-strip_active"></select>
+          </label>
+          <label>Brillo idle <span class="val" id="v-strip_idle_b"></span>
+            <input type="range" id="cfg-strip_idle_brightness" min="0" max="1" step="0.01">
+          </label>
+          <label>Brillo activo <span class="val" id="v-strip_active_b"></span>
+            <input type="range" id="cfg-strip_brightness_active" min="0" max="1" step="0.01">
+          </label>
+          <label>Velocidad barrido (LED/s)
+            <input type="number" id="cfg-strip_sweep_speed_leds_s" min="1" max="200" step="1">
+          </label>
+          <label>Largo de cola (LEDs)
+            <input type="number" id="cfg-strip_trail_len" min="2" max="60" step="1">
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Anillos del case</h2><span class="tag">hub · ARGB header 3</span></div>
+        <div class="form-grid">
+          <label>Efecto en idle
+            <select id="fx-rings_idle"></select>
+          </label>
+          <label>Efecto en actividad
+            <select id="fx-rings_active"></select>
+          </label>
+          <label>Brillo idle <span class="val" id="v-rings_idle_b"></span>
+            <input type="range" id="cfg-rings_brightness_idle" min="0" max="1" step="0.01">
+          </label>
+          <label>Brillo activo <span class="val" id="v-rings_active_b"></span>
+            <input type="range" id="cfg-rings_brightness_active" min="0" max="1" step="0.01">
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Parámetros de animación</h2></div>
+        <div class="form-grid">
+          <label>Período breathing (s)
+            <input type="number" id="cfg-fx_breathe_period_s" min="0.5" max="30" step="0.1">
+          </label>
+          <label>Velocidad rainbow (vueltas/s)
+            <input type="number" id="cfg-fx_rainbow_speed" min="0.01" max="3" step="0.01">
+          </label>
+          <label>Velocidad wave (rad/s)
+            <input type="number" id="cfg-fx_wave_speed" min="0.1" max="12" step="0.1">
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Paleta térmica</h2>
+          <button class="btn btn-sm" id="addStopBtn" type="button">+ punto</button>
+        </div>
+        <p class="hint">Color según temperatura (GPU/CPU max). Aplica a efectos térmicos, rings y LEDs de GPU activas.</p>
+        <div id="heatStops" class="rows"></div>
+      </div>
+    </section>
+
+    <!-- ======================= FANS ======================= -->
+    <section id="view-fans" class="view">
+      <div class="card">
+        <div class="card-head">
+          <h2>Curva de ventiladores</h2>
+          <label class="switch"><input type="checkbox" id="cfg-fans_enabled"> <span>Gestión activa</span></label>
+        </div>
+        <div class="form-grid">
+          <label>Canal fan caja (pwm)
+            <input type="number" id="cfg-fans_case_pwm" min="1" max="7" step="1">
+          </label>
+          <label>Canal fan CPU (pwm)
+            <input type="number" id="cfg-fans_cpu_pwm" min="1" max="7" step="1">
+          </label>
+          <label>Deadband PWM
+            <input type="number" id="cfg-fans_pwm_deadband" min="1" max="60" step="1">
+          </label>
+          <label>Bajada suave (°C/s)
+            <input type="number" id="cfg-fans_smooth_fall_c_per_s" min="0.1" max="10" step="0.1">
+          </label>
+        </div>
+        <div class="card-head sub">
+          <h3>Curva T→PWM <span class="hint">entrada: max(GPU, CPU)</span></h3>
+          <button class="btn btn-sm" id="addCurveBtn" type="button">+ punto</button>
+        </div>
+        <div id="fanCurve" class="rows"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Assassin IV como extractor</h2></div>
+        <div class="form-grid">
+          <label class="switch"><input type="checkbox" id="cfg-cpu_boost_enabled"> <span>Boost a full con GPU activa/caliente</span></label>
+          <label>Temperatura GPU de disparo (°C)
+            <input type="number" id="cfg-cpu_boost_temp" min="30" max="95" step="1">
+          </label>
+        </div>
+        <p class="hint">En reposo el fan de CPU vuelve solo al modo automático de la BIOS.</p>
+      </div>
+    </section>
+
+    <!-- ======================= GPU & GENERAL ======================= -->
+    <section id="view-gpu" class="view">
+      <div class="card">
+        <div class="card-head">
+          <h2>LEDs de las Zotac</h2>
+          <label class="switch"><input type="checkbox" id="cfg-gpu_leds_enabled"> <span>Control activo</span></label>
+        </div>
+        <div class="form-grid">
+          <label>Umbral VRAM "modelo cargado" (MiB)
+            <input type="number" id="cfg-gpu_free_vram_mb" min="64" max="24000" step="64">
+          </label>
+          <label>Utilización activa (%)
+            <input type="number" id="cfg-gpu_active_util_pct" min="1" max="100" step="1">
+          </label>
+          <label>Potencia activa (W)
+            <input type="number" id="cfg-gpu_active_power_w" min="20" max="400" step="5">
+          </label>
+          <label>Hold de actividad (s)
+            <input type="number" id="cfg-gpu_hold_active_s" min="0" max="60" step="1">
+          </label>
+          <label>Color GPU libre
+            <input type="color" id="cfg-gpu_free_color">
+          </label>
+          <label>Color GPU modelo cargado
+            <input type="color" id="cfg-gpu_loaded_color">
+          </label>
+          <label>Brillo GPU activa <span class="val" id="v-gpu_active_b"></span>
+            <input type="range" id="cfg-gpu_active_brightness" min="0" max="1" step="0.01">
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Daemon</h2></div>
+        <div class="form-grid">
+          <label>Intervalo de muestreo (s)
+            <input type="number" id="cfg-poll_interval" min="0.25" max="10" step="0.25">
+          </label>
+          <label>FPS de animación
+            <input type="number" id="cfg-fps" min="1" max="30" step="1">
+          </label>
+        </div>
+        <div class="info-line mono" id="connInfo">—</div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="savebar" id="saveBar">
+    <span class="save-status" id="saveStatus">Sin cambios</span>
+    <button class="btn" id="reloadBtn" type="button">Descartar</button>
+    <button class="btn btn-primary" id="saveBtn" type="button">Guardar cambios</button>
+  </footer>
+
+  <div id="toast" class="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

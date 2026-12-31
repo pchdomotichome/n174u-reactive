@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Small self-check for pure logic in n174u-reactive.py (no hardware required)."""
+import importlib.util
+import json
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("n174u_reactive", ROOT / "n174u-reactive.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+
+def make_reactive():
+    cfg = json.loads((ROOT / "config.json").read_text())
+    r = mod.Reactive.__new__(mod.Reactive)
+    r.cfg = cfg
+    r.gpu_state = {0: "active", 1: "active"}
+    r.gpus = [
+        {"index": 0, "temp": 55.0, "util": 80.0, "power_w": 200.0, "vram_mb": 22000.0},
+        {"index": 1, "temp": 50.0, "util": 0.0, "power_w": 10.0, "vram_mb": 4.0},
+    ]
+    r.cpu_temp = 46.0
+    r.anim_origin = 0.0
+    r.glow = 1.0
+    n = int(cfg["openrgb"]["leds_zone"])
+    r.preview_strip = ["000000"] * n
+    r.preview_rings = "000000"
+    return r
+
+
+class LogicTest(unittest.TestCase):
+    def test_curve_pwm(self):
+        curve = [[50, 60], [55, 95], [62, 135], [85, 255]]
+        self.assertEqual(mod.curve_pwm(40, curve), 60)
+        self.assertEqual(mod.curve_pwm(50, curve), 60)
+        self.assertEqual(mod.curve_pwm(55, curve), 95)
+        self.assertEqual(mod.curve_pwm(58.5, curve), 115)
+        self.assertEqual(mod.curve_pwm(85, curve), 255)
+        self.assertEqual(mod.curve_pwm(99, curve), 255)
+
+    def test_temp_color(self):
+        stops = [[45, "000000"], [55, "FFFFFF"]]
+        self.assertEqual(mod.temp_color(40, stops), (0, 0, 0))
+        self.assertEqual(mod.temp_color(50, stops), (128, 128, 128))
+        self.assertEqual(mod.temp_color(60, stops), (255, 255, 255))
+
+    def test_hex(self):
+        self.assertEqual(mod.hex_to_rgb("#FF8000"), (255, 128, 0))
+        self.assertEqual(mod.rgb_to_hex((255, 128, 0)), "FF8000")
+        self.assertRaises(ValueError, mod.hex_to_rgb, "GGGGGG")
+
+    def test_effects_nonempty(self):
+        r = make_reactive()
+        n = 120
+        for fx in ("static", "breathe", "rainbow", "wave", "comet", "visor"):
+            out = r._effect_strip(fx, 1.3, 55.0, True, 1.0, n)
+            self.assertEqual(len(out), n, fx)
+            self.assertTrue(any(max(c) > 0 for c in out), fx)
+        off = r._effect_strip("off", 1.3, 55.0, True, 1.0, n)
+        self.assertTrue(all(c == (0, 0, 0) for c in off))
+        for fx in ("static", "breathe", "rainbow"):
+            c = r._effect_ring(fx, 1.3, 55.0, 0.8)
+            self.assertTrue(max(c) > 0, fx)
+        self.assertEqual(r._effect_ring("off", 1.3, 55.0, 0.8), (0, 0, 0))
+
+    def test_comet_moves(self):
+        r = make_reactive()
+        a = r._effect_strip("comet", 0.0, 55.0, True, 1.0, 120)
+        b = r._effect_strip("comet", 1.0, 55.0, True, 1.0, 120)
+        self.assertNotEqual(a, b)
+
+    def test_frame_colors(self):
+        r = make_reactive()
+        colors, ring = r.frame_colors(1.0, 0.1)
+        n = int(r.cfg["openrgb"]["leds_zone"])
+        self.assertEqual(len(colors), 1 + 3 * n)
+        self.assertEqual(len(r.preview_strip), n)
+        self.assertEqual(r.preview_rings, mod.rgb_to_hex(ring))
+        # header 1 (unused) stays black
+        self.assertTrue(all(c == (0, 0, 0) for c in colors[1:1 + n]))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
