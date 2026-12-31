@@ -59,7 +59,9 @@ Aura Direct no tiene un campo "brightness" fiable: la intensidad se logra **mult
 |---|---|---|
 | `free` | `vram_mb < gpu_leds.free_vram_mb` y no activa | `gpu_leds.free_color` (default negro) |
 | `loaded` | VRAM ≥ umbral y no activa | `gpu_leds.loaded_color` (azul tenue `12374F`) |
-| `active` | `util ≥ active_util_pct` o `power ≥ active_power_w`; se sostiene `hold_active_s` | color térmico de **esa** GPU × `active_brightness` |
+| `active` | entrada: `util ≥ active_util_pct` (10 %) o `power ≥ active_power_w` (150 W) sostenido `active_confirm_s` (2 s); se mantiene mientras `util ≥ active_util_exit_pct` (5 %) o `power ≥ active_power_w`, y hasta `hold_active_s` (5 s) después de dejar de estarlo | color térmico de **esa** GPU × `active_brightness` |
+
+`free`/`loaded`/`active` se recalculan cada `poll_interval`; si `nvidia-smi` deja de responder, los datos GPU se mantienen 5 s y luego se limpian (los LEDs de GPU no quedan `active` colgados).
 
 Las Zotac sólo tienen una zona y modos tipo Static/Breath/… (sin Direct por LED), por eso se manejan con color sólido + modo `Static`.
 

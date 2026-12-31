@@ -116,6 +116,15 @@ openrgb -d 0 -m Static -c FF00FF             # LED GPU0
 - Respuestas con CSP (`script-src 'self'`), `X-Content-Type-Options: nosniff` y `Referrer-Policy: no-referrer`.
 - `tests/test_p0.py`: validación (NaN/Inf/tipos/rangos), `manual_flag` ignorado, updates concurrentes y rollback.
 
+**P1 — fans y sensores (Arena F08–F12/F14):**
+- `update_fans` usa su propio `last_fan_t` (bajada suave con el `dt` real del poll, no el del frame de 10 fps).
+- `_fan_write` verifica cada write: si falla el enable no avanza; si falla el PWM en modo manual vuelve a `enable=5` (auto BIOS); el estado (`case_applied`/`cpu_boost_on`/canales) sólo avanza si el write tuvo éxito y se reintenta al siguiente poll.
+- Canales gestionados rastreados (`case_chan`/`cpu_chan`): si cambia `fans.case_pwm`/`cpu_pwm` en caliente se libera el canal viejo; `restore_fans()` y `restore_fans.sh` (que ahora lee los canales de `config.json`) restauran los canales reales.
+- GPU stale: si `nvidia-smi` falla o falta una GPU se conservan los últimos datos `GPU_STALE_S=5 s` de gracia; pasada la gracia se limpian `gpus/estado/actividad` (no quedan `active`/boost colgados). Si no hay **ninguna** temperatura (GPU+CPU), los fans vuelven a auto BIOS (fail-safe).
+- `read_gpus()`: `csv.reader` + `LC_ALL=C`, tolera `[N/A]` por campo (temp `None`), decimales con coma entre comillas, descarta no finitos; devuelve `None` si falla.
+- Actividad GPU con histéresis: entrada requiere `active_confirm_s` (2 s) por encima de `active_util_pct` (10 %) o `active_power_w` (150 W); una vez activa se mantiene con `active_util_exit_pct` (5 %) / potencia y `hold_active_s` (5 s). Campos nuevos en `gpu_leds` y en la WebUI.
+- `tests/test_p1.py`: parser (N/A, coma decimal, fallo), histéresis/poda/stale, timing de bajada, cambio de canal y fail-safe sin temperaturas.
+
 ## Configuración (config.json)
 
 | Sección | Claves | Notas |
@@ -125,7 +134,7 @@ openrgb -d 0 -m Static -c FF00FF             # LED GPU0
 | `web` | `host`, `port` | WebUI embebida |
 | `openrgb` | `host`, `port`, `device_index`, `zone_sizes` | SDK server; `device_index: 2` es ASUS; `zone_sizes` = `[mainboard, header1, strip, rings]` = `[1, 0, 46, 16]` (debe coincidir con las zonas configuradas en OpenRGB) |
 | `effects` | `strip_idle`, `strip_active`, `rings_idle`, `rings_active`, `breathe_period_s`, `rainbow_speed`, `wave_speed` | ver docs/EFFECTS.md |
-| `gpu_leds` | `enabled`, `free_vram_mb`, `active_util_pct`, `active_power_w`, `hold_active_s`, `free_color`, `loaded_color`, `active_brightness` | estados por GPU |
+| `gpu_leds` | `enabled`, `free_vram_mb`, `active_util_pct`, `active_util_exit_pct`, `active_power_w`, `active_confirm_s`, `hold_active_s`, `free_color`, `loaded_color`, `active_brightness` | estados por GPU con histéresis |
 | `rings` / `strip` | `leds`, `brightness_idle`, `brightness_active` / `leds`, `u_segments`, `idle_brightness`, `brightness_active`, `sweep_speed_leds_s`, `trail_len` | brillo por escala RGB (0–1); `strip.leds` = 46 y `u_segments` = `[17, 12, 17]`; `rings.leds` = 16 (y deben igualar `zone_sizes[2]`/`[3]`) |
 | `fans` | `enabled`, `case_pwm`, `cpu_pwm`, `curve`, `pwm_deadband`, `smooth_fall_c_per_s`, `cpu_boost.enabled`, `cpu_boost.gpu_temp_c` | `curve` = `[[temp, pwm], …]` |
 

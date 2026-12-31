@@ -13,6 +13,7 @@ WebUI + JSON API on web.host:web.port (default 0.0.0.0:8090).
 import argparse
 import colorsys
 import copy
+import csv
 import glob
 import http.server
 import json
@@ -37,6 +38,7 @@ STRIP_EFFECTS = ("off", "static", "breathe", "rainbow", "wave", "comet", "visor"
 RING_EFFECTS = ("off", "static", "breathe", "rainbow")
 MANUAL_FLAG = "/opt/n174u-reactive/MANUAL"
 MAX_BODY_BYTES = 65536
+GPU_STALE_S = 5.0
 
 
 # ------------------------------------------------------------- validation ---
@@ -138,7 +140,12 @@ def validate_config(raw):
     g["enabled"] = _v_bool(g.get("enabled"), "gpu_leds.enabled")
     g["free_vram_mb"] = _v_num(g.get("free_vram_mb", 1024), "gpu_leds.free_vram_mb", 0, 500000)
     g["active_util_pct"] = _v_num(g.get("active_util_pct", 10), "gpu_leds.active_util_pct", 0, 100)
+    g["active_util_exit_pct"] = _v_num(g.get("active_util_exit_pct", 5),
+                                       "gpu_leds.active_util_exit_pct", 0, 100)
+    if g["active_util_exit_pct"] > g["active_util_pct"]:
+        raise ValueError("gpu_leds.active_util_exit_pct no puede superar active_util_pct")
     g["active_power_w"] = _v_num(g.get("active_power_w", 150), "gpu_leds.active_power_w", 0, 5000)
+    g["active_confirm_s"] = _v_num(g.get("active_confirm_s", 2.0), "gpu_leds.active_confirm_s", 0, 60)
     g["hold_active_s"] = _v_num(g.get("hold_active_s", 5), "gpu_leds.hold_active_s", 0, 3600)
     g["free_color"] = _v_color(g.get("free_color"), "gpu_leds.free_color")
     g["loaded_color"] = _v_color(g.get("loaded_color"), "gpu_leds.loaded_color")
@@ -273,31 +280,57 @@ def write_sysfs(path, value):
         return False
 
 
-def read_gpus():
+def _parse_nvidia_field(v, integer=False):
+    s = str(v).strip().strip('"').strip()
+    if not s or s.upper() in ("[N/A]", "N/A"):
+        return None
+    if "," in s and "." not in s:
+        s = s.replace(",", ".")
     try:
+        x = float(s)
+    except ValueError:
+        return None
+    if not math.isfinite(x):
+        return None
+    if integer:
+        return int(x) if int(x) == x else None
+    return x
+
+
+def read_gpus():
+    """Return list of GPU dicts, or None if nvidia-smi failed / gave no usable rows."""
+    try:
+        env = dict(os.environ, LC_ALL="C", LC_NUMERIC="C")
         out = subprocess.check_output(
             ["nvidia-smi",
              "--query-gpu=index,memory.used,power.draw,utilization.gpu,temperature.gpu",
              "--format=csv,noheader,nounits"],
-            stderr=subprocess.DEVNULL, text=True, timeout=4)
+            stderr=subprocess.DEVNULL, text=True, timeout=4, env=env)
     except (subprocess.SubprocessError, OSError):
-        return []
+        return None
+    try:
+        rows = list(csv.reader(out.splitlines(), delimiter=",", skipinitialspace=True))
+    except csv.Error:
+        return None
     gpus = []
-    for ln in out.splitlines():
-        parts = [p.strip() for p in ln.split(",")]
-        if len(parts) < 5:
+    for row in rows:
+        if len(row) != 5:
             continue
-        try:
-            gpus.append({
-                "index": int(parts[0]),
-                "vram_mb": float(parts[1]),
-                "power_w": float(parts[2]),
-                "util": float(parts[3]),
-                "temp": float(parts[4]),
-            })
-        except ValueError:
+        idx = _parse_nvidia_field(row[0], integer=True)
+        if idx is None:
             continue
-    return gpus
+        vram = _parse_nvidia_field(row[1])
+        power = _parse_nvidia_field(row[2])
+        util = _parse_nvidia_field(row[3])
+        temp = _parse_nvidia_field(row[4])
+        gpus.append({
+            "index": idx,
+            "vram_mb": vram if vram is not None else 0.0,
+            "power_w": power if power is not None else 0.0,
+            "util": util if util is not None else 0.0,
+            "temp": temp,
+        })
+    return gpus if gpus else None
 
 
 def curve_pwm(temp, curve):
@@ -470,11 +503,17 @@ class Reactive:
         self.cpu_temp = None
         self.last_busy = {}
         self.gpu_state = {}
+        self.gpu_active = {}
+        self.busy_since = {}
+        self.gpu_fresh_ts = 0.0
         self.gpu_led_last = {}
 
         self.case_applied = None
         self.case_smooth = None
+        self.case_chan = None
+        self.cpu_chan = None
         self.cpu_boost_on = False
+        self.last_fan_t = time.monotonic()
 
         self.glow = 0.0
         self.prev_t = time.monotonic()
@@ -555,71 +594,112 @@ class Reactive:
     # --- fans ---------------------------------------------------------------
     def _fan_write(self, num, enable, pwm=None):
         base = os.path.join(self.nct, "pwm%d" % num)
-        ok = write_sysfs(base + "_enable", enable)
-        if ok and pwm is not None and enable == 1:
-            ok = write_sysfs(base, pwm)
-        return ok
+        if not os.path.exists(base):
+            LOG.warning("canal pwm%s no existe en %s", num, self.nct)
+            return False
+        if not write_sysfs(base + "_enable", enable):
+            return False
+        if pwm is not None and enable == 1:
+            if not write_sysfs(base, pwm):
+                # never leave a channel manual with a stale duty
+                write_sysfs(base + "_enable", 5)
+                return False
+        return True
+
+    def _release_channel(self, num):
+        if num is None or not self.nct:
+            return True
+        return write_sysfs(os.path.join(self.nct, "pwm%d_enable" % num), 5)
 
     def restore_fans(self):
         if not self.nct:
             return
-        for num in (self.cfg["fans"].get("case_pwm", 6), self.cfg["fans"].get("cpu_pwm", 2)):
-            try:
-                write_sysfs(os.path.join(self.nct, "pwm%d_enable" % num), 5)
-            except Exception:
-                pass
+        for ch in (self.case_chan, self.cpu_chan):
+            if ch is not None:
+                self._release_channel(ch)
+        self.case_chan = None
+        self.cpu_chan = None
+        self.case_applied = None
+        self.case_smooth = None
+        self.cpu_boost_on = False
 
     def update_fans(self, now):
         fcfg = self.cfg["fans"]
+        case_num = int(fcfg.get("case_pwm", 6))
+        cpu_num = int(fcfg.get("cpu_pwm", 2))
+
         if not fcfg.get("enabled", True):
-            if self.case_applied is not None:
-                write_sysfs(os.path.join(self.nct, "pwm%d_enable" % fcfg.get("case_pwm", 6)), 5)
-                self.case_applied = None
-            if self.cpu_boost_on:
-                write_sysfs(os.path.join(self.nct, "pwm%d_enable" % fcfg.get("cpu_pwm", 2)), 5)
-                self.cpu_boost_on = False
+            if self.case_chan is not None or self.cpu_chan is not None:
+                self.restore_fans()
             return
         if not self.nct:
             return
-        temps = [g["temp"] for g in self.gpus]
+
+        # hot config channel changes: release the old channel before using the new one
+        if self.case_chan is not None and self.case_chan != case_num:
+            self._release_channel(self.case_chan)
+            self.case_chan = None
+            self.case_applied = None
+            self.case_smooth = None
+        if self.cpu_chan is not None and self.cpu_chan != cpu_num:
+            self._release_channel(self.cpu_chan)
+            self.cpu_chan = None
+            self.cpu_boost_on = False
+
+        temps = [g["temp"] for g in self.gpus if g.get("temp") is not None]
         if self.cpu_temp is not None:
             temps.append(self.cpu_temp)
         if not temps:
+            # no temperature source at all: fail-safe, hand channels back to BIOS auto
+            if self.case_chan is not None or self.cpu_chan is not None:
+                LOG.warning("sin temperaturas disponibles: fans de vuelta a auto BIOS")
+                self.restore_fans()
             return
-        t_max = max(temps)
-        dt = max(0.05, now - self.prev_t)
 
-        # case fan: rise immediately, fall slowly
+        t_max = max(temps)
+        dt = max(0.05, now - self.last_fan_t)
+        self.last_fan_t = now
+
         if self.case_smooth is None or t_max >= self.case_smooth:
             self.case_smooth = t_max
         else:
-            self.case_smooth = max(t_max, self.case_smooth - fcfg.get("smooth_fall_c_per_s", 1.5) * dt)
+            self.case_smooth = max(t_max, self.case_smooth
+                                   - fcfg.get("smooth_fall_c_per_s", 1.5) * dt)
 
         target = curve_pwm(self.case_smooth, fcfg["curve"])
-        if self.case_applied is None or abs(target - self.case_applied) >= fcfg.get("pwm_deadband", 4):
-            if self.case_applied is None:
-                self._fan_write(fcfg.get("case_pwm", 6), 1, target)
+        need_apply = (self.case_chan != case_num or self.case_applied is None
+                      or abs(target - self.case_applied) >= fcfg.get("pwm_deadband", 4))
+        if need_apply:
+            if self._fan_write(case_num, 1, target):
+                self.case_chan = case_num
+                self.case_applied = target
+                LOG.info("fan caja pwm=%s (Tmax=%.1fC suave=%.1fC)", target, t_max, self.case_smooth)
             else:
-                write_sysfs(os.path.join(self.nct, "pwm%d" % fcfg.get("case_pwm", 6)), target)
-            self.case_applied = target
-            LOG.info("fan caja pwm=%s (Tmax=%.1fC suave=%.1fC)", target, t_max, self.case_smooth)
+                LOG.warning("no pude aplicar fan caja pwm=%s canal %s; reintento", target, case_num)
 
-        # CPU fan boost while GPU active or GPU temp high
         boost_cfg = fcfg.get("cpu_boost", {})
         boost = False
         if boost_cfg.get("enabled", True):
             gpu_active = any(st == "active" for st in self.gpu_state.values())
-            gpu_hot = any(g["temp"] >= boost_cfg.get("gpu_temp_c", 60.0) for g in self.gpus)
+            gpu_hot = any(g.get("temp") is not None
+                          and g["temp"] >= boost_cfg.get("gpu_temp_c", 60.0) for g in self.gpus)
             boost = gpu_active or gpu_hot
-        if boost != self.cpu_boost_on:
-            cpu_num = fcfg.get("cpu_pwm", 2)
-            if boost:
-                self._fan_write(cpu_num, 1, 255)
-                LOG.info("CPU fan -> boost full (GPU activa/caliente)")
-            else:
-                write_sysfs(os.path.join(self.nct, "pwm%d_enable" % cpu_num), 5)
+
+        if boost:
+            if not self.cpu_boost_on or self.cpu_chan != cpu_num:
+                if self._fan_write(cpu_num, 1, 255):
+                    self.cpu_chan = cpu_num
+                    self.cpu_boost_on = True
+                    LOG.info("CPU fan -> boost full (GPU activa/caliente)")
+                else:
+                    LOG.warning("no pude activar boost CPU fan canal %s; reintento", cpu_num)
+        elif self.cpu_boost_on or self.cpu_chan is not None:
+            if self._release_channel(self.cpu_chan if self.cpu_chan is not None else cpu_num):
+                self.cpu_chan = None
+                self.cpu_boost_on = False
                 LOG.info("CPU fan -> auto BIOS")
-            self.cpu_boost_on = boost
+            else:
+                LOG.warning("no pude devolver CPU fan a auto; reintento")
 
     # --- lighting effects ---------------------------------------------------
     def _effect_strip(self, name, now, t_max, active, brightness, n):
@@ -755,7 +835,10 @@ class Reactive:
             idx = g["index"]
             st = self.gpu_state.get(idx, "free")
             if st == "active":
-                c = scale(temp_color(g["temp"], self.cfg["heat_stops"]), gcfg.get("active_brightness", 1.0))
+                temp = g.get("temp")
+                if temp is None:
+                    temp = self.cpu_temp if self.cpu_temp is not None else 45.0
+                c = scale(temp_color(temp, self.cfg["heat_stops"]), gcfg.get("active_brightness", 1.0))
                 hexc = rgb_to_hex(c)
             elif st == "loaded":
                 hexc = gcfg.get("loaded_color", "12374F")
@@ -771,7 +854,20 @@ class Reactive:
         gcfg = self.cfg["gpu_leds"]
         gpus = read_gpus()
         if gpus:
+            prev = {g["index"]: g for g in self.gpus}
+            for g in gpus:
+                if g.get("temp") is None and g["index"] in prev:
+                    g["temp"] = prev[g["index"]].get("temp")
             self.gpus = gpus
+            self.gpu_fresh_ts = now
+        elif self.gpus and (now - self.gpu_fresh_ts) > GPU_STALE_S:
+            LOG.warning("sensores GPU obsoletos %.1fs: limpio estados", now - self.gpu_fresh_ts)
+            self.gpus = []
+            self.gpu_state = {}
+            self.gpu_active = {}
+            self.last_busy = {}
+            self.busy_since = {}
+
         if self.k10 is None:
             self.k10 = find_hwmon("k10temp")
         if self.k10:
@@ -779,14 +875,47 @@ class Reactive:
         if self.nct is None:
             self.nct = find_hwmon("nct6799")
 
+        if not gpus:
+            return
+
+        idxs = {g["index"] for g in gpus}
+        for key in ("gpu_state", "gpu_active", "last_busy", "busy_since"):
+            d = getattr(self, key)
+            if any(k not in idxs for k in d):
+                setattr(self, key, {k: v for k, v in d.items() if k in idxs})
+
         new_state = dict(self.gpu_state)
-        for g in self.gpus:
+        active_util = gcfg.get("active_util_pct", 10.0)
+        exit_util = gcfg.get("active_util_exit_pct", 5.0)
+        active_power = gcfg.get("active_power_w", 150.0)
+        confirm_s = gcfg.get("active_confirm_s", 2.0)
+        hold_s = gcfg.get("hold_active_s", 5.0)
+        for g in gpus:
             idx = g["index"]
-            busy = (g["util"] >= gcfg.get("active_util_pct", 10.0)
-                    or g["power_w"] >= gcfg.get("active_power_w", 150.0))
-            if busy:
-                self.last_busy[idx] = now
-            active = (now - self.last_busy.get(idx, -1e9)) <= gcfg.get("hold_active_s", 5.0)
+            util = g.get("util") or 0.0
+            power = g.get("power_w") or 0.0
+            entry_busy = (util >= active_util) or (power >= active_power)
+            if entry_busy:
+                self.busy_since.setdefault(idx, now)
+            else:
+                self.busy_since.pop(idx, None)
+
+            was_active = bool(self.gpu_active.get(idx, False))
+            if was_active:
+                stay_busy = (util >= exit_util) or (power >= active_power)
+                if stay_busy:
+                    self.last_busy[idx] = now
+                active = (now - self.last_busy.get(idx, -1e9)) <= hold_s
+                if not active:
+                    self.gpu_active[idx] = False
+            else:
+                if entry_busy and (now - self.busy_since[idx]) >= confirm_s:
+                    self.gpu_active[idx] = True
+                    self.last_busy[idx] = now
+                    active = True
+                else:
+                    active = False
+
             if active:
                 st = "active"
             elif g["vram_mb"] >= gcfg.get("free_vram_mb", 1024):
@@ -794,8 +923,9 @@ class Reactive:
             else:
                 st = "free"
             if self.gpu_state.get(idx) != st:
-                LOG.info("GPU%s estado %s -> %s (vram=%.0fMB util=%.0f%% %.0fW %.0fC)",
-                         idx, self.gpu_state.get(idx), st, g["vram_mb"], g["util"], g["power_w"], g["temp"])
+                LOG.info("GPU%s estado %s -> %s (vram=%.0fMB util=%.0f%% %.0fW %sC)",
+                         idx, self.gpu_state.get(idx), st, g["vram_mb"], util, power,
+                         ("%.0f" % g["temp"]) if g.get("temp") is not None else "N/A")
             new_state[idx] = st
         self.gpu_state = new_state
 
@@ -818,10 +948,10 @@ class Reactive:
                 "index": idx,
                 "state": gpu_state.get(idx, "unknown"),
                 "led": gpu_led.get(idx, "000000"),
-                "temp": g["temp"], "util": g["util"],
+                "temp": g.get("temp"), "util": g["util"],
                 "power_w": g["power_w"], "vram_mb": g["vram_mb"],
             })
-        temps = [g["temp"] for g in gpus_snapshot]
+        temps = [g["temp"] for g in gpus_snapshot if g.get("temp") is not None]
         if self.cpu_temp is not None:
             temps.append(self.cpu_temp)
         return {

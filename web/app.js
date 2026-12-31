@@ -194,7 +194,9 @@ function populateForms() {
   setVal("cfg-gpu_leds_enabled", g.enabled);
   setVal("cfg-gpu_free_vram_mb", g.free_vram_mb);
   setVal("cfg-gpu_active_util_pct", g.active_util_pct);
+  setVal("cfg-gpu_active_util_exit_pct", g.active_util_exit_pct != null ? g.active_util_exit_pct : 5);
   setVal("cfg-gpu_active_power_w", g.active_power_w);
+  setVal("cfg-gpu_active_confirm_s", g.active_confirm_s != null ? g.active_confirm_s : 2);
   setVal("cfg-gpu_hold_active_s", g.hold_active_s);
   setVal("cfg-gpu_free_color", "#" + g.free_color.replace("#", ""));
   setVal("cfg-gpu_loaded_color", "#" + g.loaded_color.replace("#", ""));
@@ -275,7 +277,9 @@ function collectConfig() {
   g.enabled = $("cfg-gpu_leds_enabled").checked;
   g.free_vram_mb = parseFloat($("cfg-gpu_free_vram_mb").value);
   g.active_util_pct = parseFloat($("cfg-gpu_active_util_pct").value);
+  g.active_util_exit_pct = parseFloat($("cfg-gpu_active_util_exit_pct").value);
   g.active_power_w = parseFloat($("cfg-gpu_active_power_w").value);
+  g.active_confirm_s = parseFloat($("cfg-gpu_active_confirm_s").value);
   g.hold_active_s = parseFloat($("cfg-gpu_hold_active_s").value);
   g.free_color = $("cfg-gpu_free_color").value.slice(1).toUpperCase();
   g.loaded_color = $("cfg-gpu_loaded_color").value.slice(1).toUpperCase();
@@ -336,7 +340,7 @@ function renderGpuCards(state) {
         <span class="state-pill ${st}">${STATE_LABELS[st] || st}</span>
       </div>
       <div class="gpu-temp-row">
-        <div class="gpu-temp mono">${Math.round(g.temp)}<span>°C</span></div>
+        <div class="gpu-temp mono">${g.temp != null ? Math.round(g.temp) : "—"}<span>°C</span></div>
         <div style="margin-left:auto" class="led-wrap" title="Color LED GPU (${led})">
           <span class="mono small">LED</span>
           <span class="led-swatch" style="background:#${led};box-shadow:0 0 10px ${hexToRgba(led, 0.55)}"></span>
