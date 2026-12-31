@@ -20,6 +20,8 @@ const STATE_LABELS = {free: "LIBRE", loaded: "MODELO CARGADO", active: "ACTIVA",
 
 let cfg = null;
 let lastState = null;
+let profiles = [];
+let activeProfile = "";
 let activeTab = "panel";
 let loadingForms = false;
 let dirty = false;
@@ -555,6 +557,116 @@ async function toggleManual() {
   }
 }
 
+/* ------------------------------------------------------------- perfiles ---- */
+function renderProfileOptions(selected) {
+  const sel = $("profileSelect");
+  sel.innerHTML = "";
+  if (!profiles.length) {
+    const o = document.createElement("option");
+    o.value = "";
+    o.textContent = "(sin perfiles)";
+    sel.appendChild(o);
+    $("profileApplyBtn").disabled = true;
+    $("profileDeleteBtn").disabled = true;
+    $("profilesHint").textContent = "Guardá la config actual como perfil";
+    return;
+  }
+  $("profileApplyBtn").disabled = false;
+  $("profileDeleteBtn").disabled = false;
+  profiles.forEach(name => {
+    const o = document.createElement("option");
+    o.value = name;
+    o.textContent = name;
+    sel.appendChild(o);
+  });
+  if (selected && profiles.includes(selected)) sel.value = selected;
+  else if (activeProfile && profiles.includes(activeProfile)) sel.value = activeProfile;
+  $("profilesHint").textContent = activeProfile ? `activo: ${activeProfile}` : `${profiles.length} perfil(es)`;
+}
+
+async function loadProfiles(selected) {
+  try {
+    const r = await api("/api/profiles");
+    profiles = r.profiles || [];
+    renderProfileOptions(selected);
+  } catch (e) {
+    toast("No pude leer perfiles: " + e.message, true);
+  }
+}
+
+async function saveProfile() {
+  if (!cfg) return;
+  if (!validateForms()) return;
+  const suggested = activeProfile || "noche";
+  const name = (window.prompt("Nombre del perfil (letras, números, espacio, - o _)", suggested) || "").trim();
+  if (!name) return;
+  const config = collectConfig();
+  try {
+    const r = await api("/api/profiles/save", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({name, config}),
+    });
+    activeProfile = name;
+    profiles = r.profiles || profiles;
+    renderProfileOptions(name);
+    $("saveStatus").textContent = "Perfil guardado: " + name;
+    $("saveStatus").className = "save-status ok";
+    toast("Perfil guardado: " + name);
+  } catch (e) {
+    toast("No pude guardar perfil: " + e.message, true);
+  }
+}
+
+async function applyProfile() {
+  const name = $("profileSelect").value;
+  if (!name) return;
+  if (dirty && !window.confirm("Hay cambios sin guardar; ¿aplicar el perfil igual?")) return;
+  try {
+    const r = await api("/api/profiles/load", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({name}),
+    });
+    activeProfile = name;
+    await loadConfig();
+    renderProfileOptions(name);
+    const rr = (r && r.requires_restart) || [];
+    if (rr.length) {
+      $("saveStatus").textContent = "Perfil aplicado · requiere reinicio: " + rr.join("; ");
+      $("saveStatus").className = "save-status err";
+      toast("Perfil aplicado, pero requiere reinicio: " + rr.join("; "), true);
+    } else {
+      toast("Perfil aplicado: " + name);
+    }
+  } catch (e) {
+    toast("No pude aplicar perfil: " + e.message, true);
+  }
+}
+
+async function deleteProfile() {
+  const name = $("profileSelect").value;
+  if (!name) return;
+  if (!window.confirm(`¿Eliminar el perfil "${name}"?`)) return;
+  try {
+    const r = await api("/api/profiles/delete", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({name}),
+    });
+    if (activeProfile === name) activeProfile = "";
+    profiles = r.profiles || [];
+    renderProfileOptions();
+    toast("Perfil eliminado: " + name);
+  } catch (e) {
+    toast("No pude eliminar perfil: " + e.message, true);
+  }
+}
+
+$("profileApplyBtn").addEventListener("click", applyProfile);
+$("profileSaveBtn").addEventListener("click", saveProfile);
+$("profileDeleteBtn").addEventListener("click", deleteProfile);
+
 $("manualBtn").addEventListener("click", toggleManual);
 $("saveBtn").addEventListener("click", saveConfig);
 $("reloadBtn").addEventListener("click", loadConfig);
@@ -584,4 +696,5 @@ $("addCurveBtn").addEventListener("click", () => {
 
 /* init */
 loadConfig();
+loadProfiles();
 pollState();

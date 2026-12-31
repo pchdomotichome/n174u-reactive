@@ -81,7 +81,8 @@ El daemon escribe la config de forma atómica en `/opt/n174u-reactive/config.jso
 ## WebUI
 
 - URL: `http://<ip-del-host>:8090` (por defecto bind `0.0.0.0`, configurable en `web.host` / `web.port`).
-- Pestañas: **Panel** (estado en vivo, preview de LEDs y fans), **Efectos**, **Ventilación**, **GPU & General**. Guardar cambios escribe el JSON y se aplica en caliente (los cambios de endpoint OpenRGB reconectan; los de `web.*` requieren reiniciar).
+- Pestañas: **Panel** (perfiles, estado en vivo, preview de LEDs y fans), **Efectos**, **Ventilación**, **GPU & General**. Guardar cambios escribe el JSON y se aplica en caliente (los cambios de endpoint OpenRGB reconectan; los de `web.*` requieren reiniciar).
+- **Perfiles** (card en Panel): elegir/aplicar, guardar la config actual con un nombre (letras, números, espacio, `-` o `_`, máx. 40) y eliminar. Los perfiles se guardan validados en `/opt/n174u-reactive/profiles/<nombre>.json`; aplicar uno usa la misma escritura atómica/validación de `update_config`.
 - **Modo manual**: botón en el header o `touch /opt/n174u-reactive/MANUAL` → pausa LEDs reactivos (los fans siguen). `rm /opt/n174u-reactive/MANUAL` para reanudar.
 - Preview de la tira: dibuja la **U vista desde arriba** con los 3 tramos (`strip.u_segments`): lateral izquierdo (arranque trasero → frente), frente (izq → der), lateral derecho (frente → trasera); anillos con `border-color` + glow.
 - Preview de las Zotac: `web/zotac-mask.png` es la silueta del área LED (`ZOTAC GAMING` + emblema + líneas, extraída de una foto propia de la RTX 3090 Trinity) usada como `mask` CSS; cada GPU muestra su color LED real con glow (y un pulso suave cuando está activa).
@@ -94,6 +95,10 @@ El daemon escribe la config de forma atómica en `/opt/n174u-reactive/config.jso
 | GET | `/api/config` | Configuración actual (JSON) |
 | POST | `/api/config` | Reemplaza la config completa (valida secciones/efectos/colores/curva), guarda y aplica |
 | POST | `/api/manual` | `{"enabled": true|false}` crea/borra el flag de modo manual |
+| GET | `/api/profiles` | Lista de perfiles guardados |
+| POST | `/api/profiles/save` | `{"name": "...", "config": {...}}` valida y guarda el perfil en `profiles/<name>.json` |
+| POST | `/api/profiles/load` | `{"name": "..."}` valida y aplica el perfil (atómico; devuelve `requires_restart`) |
+| POST | `/api/profiles/delete` | `{"name": "..."}` elimina el perfil |
 
 Ejemplo de control remoto manual (mientras el daemon está en modo manual):
 

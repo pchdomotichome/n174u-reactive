@@ -535,6 +535,7 @@ class Reactive:
     def __init__(self, cfg, cfg_path="/opt/n174u-reactive/config.json"):
         self.cfg = cfg
         self.cfg_path = cfg_path
+        self.profiles_dir = os.path.join(os.path.dirname(os.path.abspath(cfg_path)), "profiles")
         self.cfg_lock = threading.RLock()
         self.reconnect_requested = False
         self.running = True
@@ -589,6 +590,77 @@ class Reactive:
     def get_config(self):
         with self.cfg_lock:
             return json.loads(json.dumps(self.cfg))
+
+    @staticmethod
+    def _profile_name(name):
+        if not isinstance(name, str):
+            raise ValueError("nombre de perfil invalido")
+        name = name.strip()
+        if (not 1 <= len(name) <= 40 or not name[0].isalnum()
+                or not all(ch.isalnum() or ch in " _-" for ch in name)):
+            raise ValueError("nombre de perfil invalido (letras, numeros, espacio, - o _)")
+        return name
+
+    def list_profiles(self):
+        try:
+            names = []
+            for fn in os.listdir(self.profiles_dir):
+                if not fn.endswith(".json"):
+                    continue
+                try:
+                    names.append(self._profile_name(fn[:-5]))
+                except ValueError:
+                    continue
+            return sorted(names, key=str.lower)
+        except OSError:
+            return []
+
+    def save_profile(self, name, cfg_dict):
+        try:
+            name = self._profile_name(name)
+            validated = validate_config(cfg_dict)
+        except ValueError as e:
+            return False, str(e)
+        try:
+            os.makedirs(self.profiles_dir, exist_ok=True)
+            save_config_file(os.path.join(self.profiles_dir, name + ".json"), validated)
+        except OSError as e:
+            return False, "no pude guardar perfil: %s" % e
+        LOG.info("perfil guardado: %s", name)
+        return True, None
+
+    def load_profile(self, name):
+        try:
+            name = self._profile_name(name)
+        except ValueError as e:
+            return False, str(e)
+        path = os.path.join(self.profiles_dir, name + ".json")
+        try:
+            with open(path) as f:
+                raw = json.load(f)
+        except FileNotFoundError:
+            return False, "perfil no existe: %s" % name
+        except (OSError, ValueError) as e:
+            return False, "no pude leer perfil: %s" % e
+        ok, err = self.update_config(raw)
+        if ok:
+            LOG.info("perfil aplicado: %s", name)
+        return ok, err
+
+    def delete_profile(self, name):
+        try:
+            name = self._profile_name(name)
+        except ValueError as e:
+            return False, str(e)
+        path = os.path.join(self.profiles_dir, name + ".json")
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            return False, "perfil no existe: %s" % name
+        except OSError as e:
+            return False, "no pude borrar perfil: %s" % e
+        LOG.info("perfil borrado: %s", name)
+        return True, None
 
     def update_config(self, new):
         try:
@@ -1184,6 +1256,8 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(self.daemon.get_state())
         elif p == "/api/config":
             self._send_json(self.daemon.get_config())
+        elif p == "/api/profiles":
+            self._send_json({"ok": True, "profiles": self.daemon.list_profiles()})
         else:
             self.send_error(404)
 
@@ -1224,7 +1298,9 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         p = urllib.parse.urlparse(self.path).path
-        if p not in ("/api/config", "/api/manual"):
+        routes = ("/api/config", "/api/manual",
+                  "/api/profiles/save", "/api/profiles/load", "/api/profiles/delete")
+        if p not in routes:
             self.send_error(404)
             return
         body = self._read_json_body()
@@ -1237,6 +1313,26 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
                                  "requires_restart": getattr(self.daemon, "last_requires_restart", [])})
             else:
                 self._send_json({"ok": False, "error": err}, 400)
+        elif p.startswith("/api/profiles/"):
+            action = p.rsplit("/", 1)[-1]
+            if action == "save":
+                if "config" not in body:
+                    self._send_json({"ok": False, "error": "falta config"}, 400)
+                    return
+                ok, err = self.daemon.save_profile(body.get("name"), body.get("config"))
+            elif action == "load":
+                ok, err = self.daemon.load_profile(body.get("name"))
+            else:
+                ok, err = self.daemon.delete_profile(body.get("name"))
+            if not ok:
+                self._send_json({"ok": False, "error": err}, 400)
+                return
+            resp = {"ok": True}
+            if action in ("save", "delete"):
+                resp["profiles"] = self.daemon.list_profiles()
+            elif action == "load":
+                resp["requires_restart"] = getattr(self.daemon, "last_requires_restart", [])
+            self._send_json(resp)
         elif p == "/api/manual":
             if not isinstance(body.get("enabled"), bool):
                 self._send_json({"ok": False, "error": "enabled debe ser booleano"}, 400)

@@ -247,6 +247,8 @@ input[type="checkbox"]{accent-color:var(--teal);width:15px;height:15px}
 .row .del{background:var(--panel2);border:1px solid var(--line);color:var(--dim);border-radius:var(--radius-sm);padding:5px 8px;cursor:pointer;font-size:11px}
 .row .del:hover{color:var(--red);border-color:rgba(248,113,113,.4)}
 .info-line{margin-top:12px;font-size:10.5px;color:var(--dim);border-top:1px solid var(--line-subtle);padding-top:10px}
+.profiles-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.profiles-row select{flex:1;min-width:160px}
 
 /* save bar */
 .savebar{
