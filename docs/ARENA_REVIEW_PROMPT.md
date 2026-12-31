@@ -1,55 +1,58 @@
 # Prompt para revisión externa (Arena)
 
-Copiar y pegar en Arena (agente en la nube con acceso a GitHub):
+Repo: **https://github.com/pchdomotichome/n174u-reactive** (público, rama `main`).
+Copiar y pegar en Arena el bloque siguiente:
 
 ---
 
-Sos un revisor técnico senior. Revisá el repositorio público **https://github.com/pchdomotichome/n174u-reactive** (rama `main`). No modifiques `main`; si proponés cambios, describí el diff o abrí un PR draft.
+Revisión externa (Arena) de **https://github.com/pchdomotichome/n174u-reactive** (público, rama `main`, HEAD ~`80ae010`).
+
+Es una revisión de **SOLO LECTURA**. No modifiques `main`, no hagas deploy ni accedas a la LAN/producción. Si proponés cambios, describí el diff o abrí un PR draft.
 
 ## Contexto
 
-`n174u-reactive` es un daemon personal (Python 3, sólo stdlib) que corre en un host Proxmox/Debian (`n174u`) con:
-- ASUS ProArt B650-CREATOR (firmware Aura `AULA3-AR32-0309`), 2× RTX 3090 Zotac, gabinete Evolabs LUMA X EVO-320AB (hub de 4 fans + ARGB, tira ARGB en la base), cooler DeepCool Assassin IV en CPU.
-- OpenRGB SDK server headless (`/opt/openrgb/OpenRGB.AppImage` Pipeline `1.1+ git175`) en `127.0.0.1:6742`. El release 1.1 tiene un bug con ese firmware ASUS; el fix está en commits `1f90c15b` y `a3fd313e`.
-- El daemon controla:
-  - **Fans** por sysfs del chip Nuvoton NCT6799 (`nct6775`): `pwm6` (CHA_FAN4, hub de los 4 coolers del case, sin tachómetro) con curva temperatura→PWM; `pwm2` (CPU_FAN, Assassin IV por Y-splitter) se deja en auto BIOS y se fuerza a full mientras haya GPU activa o caliente. Al detenerse restaura `enable=5` (auto BIOS) vía SIGTERM + `ExecStopPost`.
-  - **ARGB** escribiendo frames por el SDK de OpenRGB (protocolo ORGB v6, packet `UPDATELEDS` 1050): OpenRGB device 2 = ASUS, con 361 LEDs = 1 mainboard (no existe físicamente) + 3 headers ARGB × 120 LEDs. Header 2 = tira base; header 3 = hub (4 anillos); header 1 libre.
-  - **LEDs de GPU** Zotac por `openrgb` CLI contra el SDK server en un worker thread (`Static`/color): estados free/loaded/active según VRAM/util/power/temp.
-- **WebUI** embebida (HTTP `ThreadingHTTPServer` en `0.0.0.0:8090`, HTML/CSS/JS vanilla sin dependencias) con preview de LEDs y editor de config; API `/api/state`, `/api/config` (GET/POST), `/api/manual` (crea/borra `/opt/n174u-reactive/MANUAL` para pausar LEDs reactivos sin frenar fans).
-- La config vive en `config.json` (se escribe atómico desde la API y se relee en caliente en el loop del daemon).
-- Corre en producción casera y funciona; ya se validó que los fans, Cooler, cambios de estado y la WebUI responden. Hay decisiones de diseño deliberadas: efectos por estado (idle/activo) con crossfade (`glow`), paleta térmica, `comet`/`visor` etc.; ver `docs/EFFECTS.md`.
+`n174u-reactive` es un daemon Python 3 (sólo stdlib) + WebUI para un host Proxmox/Debian (`n174u`): ASUS ProArt B650-CREATOR (firmware Aura `AULA3-AR32-0309`), 2× RTX 3090 Zotac, gabinete Evolabs LUMA X EVO-320AB (hub de 4 fans + ARGB, tira ARGB en la base), cooler DeepCool Assassin IV en CPU.
+
+- **Fans** (sysfs nct6775, chip NCT6799): `pwm6` = CHA_FAN4 → hub de los 4 coolers del case (sin tachómetro) con curva `Tmax = max(GPU0, GPU1, CPU)`; `pwm2` = CPU_FAN (Assassin IV por Y-splitter), queda en auto BIOS y se fuerza a full mientras haya GPU activa o caliente; al detenerse restaura `enable=5` vía SIGTERM + `ExecStopPost`.
+- **ARGB**: OpenRGB SDK server headless (`openrgb-server.service` en `0.0.0.0:6742`, AppImage Pipeline `1.1+ git175`). El daemon habla ORGB v6 por TCP: device 2 = ASUS con 361 LEDs = 1 mainboard (no existe físicamente) + 3 headers ARGB × 120; header 2 = tira base, header 3 = hub (4 anillos), header 1 libre. LEDs de GPU0/GPU1 = Zotac por `openrgb` CLI contra el SDK en un worker thread (~240 ms).
+- **WebUI** embebida (`ThreadingHTTPServer` en `0.0.0.0:8090`, HTML/CSS/JS vanilla) + API JSON: `GET /api/state`, `GET/POST /api/config`, `POST /api/manual` (flag `/opt/n174u-reactive/MANUAL` pausa LEDs reactivos; los fans siguen).
+- **Config**: `config.json` con escritura atómica y recarga en caliente. Efectos configurables: tira ∈ `off/static/breathe/rainbow/wave/comet/visor`, anillos ∈ `off/static/breathe/rainbow`; paleta térmica editable (`heat_stops`); crossfade `glow` entre efecto idle y activo; estados de GPU `free/loaded/active` (VRAM/util/power/temp). Inspiración en OpenRGB Effects Plugin, Hardware Sync, Visual Map y HTTP Hook (ver `docs/EFFECTS.md`).
+- **Funciona en producción casera** (validado: fans, efecto breathe en tira y anillos, cambios de brillo en vivo desde la WebUI, LEDs de GPU).
+- **Fixes recientes ya en `main`** (verificar que sean correctos):
+  1. `systemd/openrgb-server.service` necesita `Environment=HOME=/root`: sin `HOME`, el server no encuentra `/root/.config/OpenRGB/Configuration.json` y las zonas ARGB quedan con 0 LEDs (sólo escribe la zona `Aura Mainboard`).
+  2. El daemon manda `SETCUSTOMMODE` (paquete ORGB 1100) al conectar al SDK: si otro cliente dejó el Aura en modo Static/efecto, los `UpdateLEDs` (Direct) del daemon no se veían.
+- **Archivos**: `n174u-reactive.py`, `config.json`, `web/` (`index.html`, `style.css`, `app.js`), `systemd/`, `restore_fans.sh`, `tests/test_logic.py`, `docs/EFFECTS.md`, `README.md`.
 
 ## Qué necesito de vos
 
-Revisá el código y la documentación y entregá un informe en Markdown con severidad **Alta / Media / Baja**, evidencia (archivo:línea) y propuesta concreta para cada hallazgo. Enfocate en:
-
-1. **Correctitud y robustez**
-   - Loop principal vs. hilo HTTP (thread-safety de `cfg`, `gpus`, `gpu_state`, `preview_*`; posibles condiciones de carrera).
-   - `update_config`: validación insuficiente, valores que pueden romper el daemon (NaN/Inf, tipos, strings enormes, secciones faltantes, `leds_zone` cambiada, `device_index`, `manual_flag`), rollback si falla el guardado, y si cambiar `leds_zone` en caliente requiere resincronizar la zona en OpenRGB.
-   - Reconexión al OpenRGB SDK y al server restart; `drain()` y acumulación de notificaciones; posibles bloqueos del socket; qué pasa si el server cae y se levanta.
-   - Escritura de sysfs: casos de fallo, estado inconsistente si el daemon muere a mitad de `enable=1/pwm`, comportamiento de `ExecStopPost`.
-   - `nvidia-smi` parseo (N/A, coma decimal, GPU faltante) y fallback cuando falla.
-   - Efectos: `anim_origin` y saltos al cambiar velocidad/parámetros en caliente; `comet` con n<=1; división por cero; colores fuera de rango; `blend/scale` redondeo.
-2. **Seguridad**
-   - La WebUI y el SDK de OpenRGB están expuestos en LAN sin auth (decisión conocida); ¿qué mitigaciones concretas recomendarías sin romper la simplicidad (bind configurable, token opcional, separar API, CSP, path traversal, etc.)? Revisá de todos modos path traversal y validación de JSON.
-   - ¿Riesgos de ejecución de subprocess desde inputs? (`openrgb` CLI usa valores fijos; verificá).
-   - `manual_flag` en `/opt/...`: permisos del archivo/directorio, cualquier usuario local podría crearlo.
-3. **Rendimiento / hardware**
-   - Envío de 361 LEDs a 10 fps por SDK/TCP → HID de Aura: ¿hay throttling, backlog o riesgo de saturar el controlador/hidraw? ¿Conviene fps configurable/adaptive o enviar sólo cuando cambia (diff por frame)?
-   - Procesos `openrgb` CLI en cada cambio de LED GPU (~240 ms): ¿se podrían spamear si el estado oscila? ¿Conviene debounce/serialización o usar `UPDATEMODE`/`MODES` por SDK en vez de CLI?
-   - La curva de fans y el `glow` pueden cambiar por ruido de sensores: ¿la histéresis/deadband/suavizado es razonable? ¿PWM 0–255 con `enable=1` es correcto para nct6775?
-4. **Producto / UX de la WebUI**
-   - Claridad, accesibilidad (labels, contraste, teclado, foco), responsive; el editor de config (paleta térmica, curva) y manejo de errores/success; preview de LEDs; estado de conexión; uso del modo manual.
-   - ¿Qué 2–3 mejoras de UX darían más valor con el menor código posible?
-5. **Tests y documentación**
-   - `tests/test_logic.py` cubre sólo lógica pura. ¿Qué tests unitarios/de integración faltan y cómo testear fans/sysfs, HTTP handlers, SDK reconnect y effects sin hardware (mocks/fakes)?
-   - ¿README/docs son precisos? ¿Falta algo importante para reproducir el entorno en otro host?
+1. **Verificación y correctitud**
+   - Revisá los fixes recientes y el flujo completo (fans, ARGB, WebUI).
+   - Concurrencia entre el loop del daemon y los handlers HTTP (`cfg`, `gpus`, `gpu_state`, `preview_*`, escritura de config).
+   - `update_config`: validación (NaN/Inf, tipos, secciones faltantes, `heat_stops`, `curve`, `leds_zone`, `device_index`, `manual_flag`, valores fuera de rango), rollback/atomicidad, cambios que requieren reconexión o reinicio del server.
+   - Cliente OpenRGB SDK: handshake, `drain()`, reconexión tras reinicio del server (ojo: si `MANUAL` está activo no se envían frames y la conexión puede quedar obsoleta sin detectarse), ACKs/errores del server que hoy se ignoran (`send_leds` no lee respuestas), y `SETCUSTOMMODE` en cada reconexión.
+   - `nvidia-smi` (N/A, coma decimal, GPU faltante), sysfs (errores de escritura, estado si el daemon muere a mitad de `enable=1`), `ExecStopPost`.
+   - Efectos: `anim_origin` y saltos al cambiar parámetros en caliente, `n<=1`, división por cero, redondeo, `comet`/`visor`, `glow`.
+2. **Rendimiento / hardware**
+   - 361 LEDs × 10 fps por TCP → HID Aura: ¿riesgo de backlog, CPU o saturación? ¿Conviene diff de frames / fps adaptativo?
+   - Worker CLI de `openrgb` (~240 ms) en cada cambio de LED de GPU: ¿se puede spamear si el estado oscila? ¿Debounce/serialización? ¿Usar `UpdateMode` por SDK en vez de CLI?
+   - Histéresis/deadband/suavizado de la curva de fans y detección de actividad GPU (GPU0 con modelo cargado en idle puede marcar 80–130 W con util 0 %).
+3. **Seguridad**
+   - WebUI (8090) y SDK (6742) están en LAN sin auth (decisión conocida para uso hogareño): evaluá path traversal, validación de JSON, XSS en la WebUI, riesgo de `manual_flag` escribible por otros usuarios locales, y mitigaciones concretas que no rompan la simplicidad (bind configurable, token opcional, CSP, etc.).
+4. **Tests y documentación**
+   - ¿Qué tests faltan y cómo testear sysfs/fans, handlers HTTP, reconexión SDK y efectos sin hardware (mocks/fakes)? ¿README/docs alcanzan para reproducir en otro host?
+5. **UX de la WebUI**
+   - Claridad, accesibilidad (labels, foco, contraste, teclado), responsive, edición de config con errores/success, preview de LEDs, estado de conexión. Las 2–3 mejoras de mayor valor con el menor código posible.
+6. **Features/ideas (máx 10, con valor y esfuerzo)**
+   - Sugerencias priorizadas (perfiles/presets, scheduler, medir largo real de tira/anillos, etc.).
 
 ## Formato de entrega
 
-- Resumen ejecutivo (5 líneas máximo).
-- Tabla de hallazgos: Severidad | Área | Archivo:línea | Problema | Propuesta concreta.
-- Top 5 mejoras priorizadas (impacto/esfuerzo).
-- Cualquier cosa que te parezca que está mal en la **lógica de efectos** o en el **modelo de estados de GPU** (free/loaded/active con VRAM/util/power).
+- **status**: resumen ejecutivo (máx. 5 líneas) y veredicto general.
+- **verificacion_fixes**: para cada fix/claim de arriba → `CONFIRMADO` / `REFUTADO` / `PARCIAL` / `NECESITA EVIDENCIA`, con archivo:línea y evidencia.
+- **findings**: tabla `Severidad (Alta/Media/Baja) | Área | Archivo:línea | Problema | Propuesta concreta` (máx. ~25, priorizados).
+- **features_propuestas**: máx. 10, con valor/esfuerzo.
+- **next**: orden sugerido de trabajo.
+- **confidence**: Alta/Media/Baja por bloque.
+- **Verified**: SHA/rama revisada y qué NO verificaste (sin hardware real).
 
-No hace falta que clonés y ejecutes hardware real (no está disponible); con lectura estática, pruebas de lógica y revisión alcanza. Muchas gracias.
+No hace falta hardware: con lectura estática, tests de lógica locales y revisión alcanza. Gracias.
