@@ -123,7 +123,14 @@ openrgb -d 2 -z 3 -m Direct -c 00A8FF        # anillos case (hub)
 openrgb -d 0 -m Static -c FF00FF             # LED GPU0
 ```
 
-> **Seguridad:** ni el WebUI (8090) ni el OpenRGB SDK (6742) tienen autenticación. Están pensados para LAN/Tailscale; si se exponen fuera, ponerlos detrás de un proxy con auth o cerrar los puertos. `openrgb-server.service` escucha en `0.0.0.0` porque el pedido fue usar OpenRGB GUI desde la PC; si no se usa, cambiar a `127.0.0.1`.
+> **Seguridad:** la WebUI (8090) puede protegerse con un **token opcional** (ver abajo; por defecto abierta si no existe el archivo). El OpenRGB SDK (6742) no tiene autenticación; está pensado para LAN/Tailscale. `openrgb-server.service` escucha en `0.0.0.0` porque el pedido fue usar OpenRGB GUI desde la PC; si no se usa, cambiar a `--server-host 127.0.0.1` en el unit y reiniciar.
+
+### Token opcional y bind configurable
+
+- **Activar token WebUI/API:** crear `/opt/n174u-reactive/web.token` con el token (por ejemplo `printf '%s\n' "$(openssl rand -hex 24)" > /opt/n174u-reactive/web.token; chmod 600 /opt/n174u-reactive/web.token`). Se relee en cada request, no hace falta reiniciar. Si el archivo no existe o está vacío, la WebUI/API quedan abiertas (comportamiento por defecto). Para desactivarlo, borrar el archivo.
+- Con token activo se acepta `Authorization: Bearer <token>` o HTTP Basic (usuario cualquiera, contraseña = token; el navegador muestra el diálogo de login). Todo `/api/*` y los archivos estáticos responden 401 sin credenciales.
+- **Bind WebUI:** `web.host` / `web.port` en `config.json` (default `0.0.0.0:8090`). Para escuchar solo local/`tailscale`, poner `127.0.0.1` o la IP correspondiente y reiniciar `n174u-reactive.service`; al cambiar `web.*` la UI avisa que requiere reinicio.
+- **Bind SDK:** cambiar `--server-host 0.0.0.0` → `--server-host 127.0.0.1` en `systemd/openrgb-server.service` (o usar túnel SSH) si no necesitás OpenRGB GUI remoto.
 
 **Hardening P0 (revisión Arena):**
 - `manual_flag` ya no se lee de la config: ruta fija `MANUAL_FLAG = /opt/n174u-reactive/MANUAL` (directorio root-owned), creación con `O_NOFOLLOW`; `/api/manual` exige `enabled` booleano estricto.
@@ -158,6 +165,8 @@ openrgb -d 0 -m Static -c FF00FF             # LED GPU0
 **Feature #4 — scheduler de perfiles** (`GET/POST /api/schedules`, pestaña Horarios, `schedules.json` + base temporal en `/run/n174u-reactive/sched_base.json`). Probado en el host: guardar/listar reglas, rechazo de perfil inexistente, limpieza. `tests/test_p5.py`: validación de reglas, ventanas diurnas/nocturnas con días, aplicar→restaurar base y edición manual durante regla activa.
 
 **Feature #5 — historial en WebUI** (`history`/`events` en `/api/state`, card Historial con sparklines SVG + eventos). Verificado en host con screenshot de Chromium: 4 sparklines con valores actuales y lista de eventos. `tests/test_p6.py`: downsample, ring buffer 600/eventos 50, eventos por transición y payload de `get_state`.
+
+**Feature #6 — token opcional + bind configurable** (`web.token` releído por request, Bearer/Basic con `hmac.compare_digest`; `web.host`/`web.port` en config con aviso de reinicio; bind del SDK documentado). Verificado en host creando/borrando el token con curl (401 sin auth, 200 Bearer/Basic; al borrar vuelve a 200). `tests/test_p7.py`: auth HTTP (401/200 Bearer/Basic), sin token abierto, archivo token y validación de `web.host`.
 
 ## Configuración (config.json)
 

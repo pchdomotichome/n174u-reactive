@@ -11,10 +11,12 @@ Fans (Nuvoton NCT6799):
 WebUI + JSON API on web.host:web.port (default 0.0.0.0:8090).
 """
 import argparse
+import base64
 import colorsys
 import copy
 import csv
 import glob
+import hmac
 import http.server
 import json
 import logging
@@ -559,6 +561,7 @@ class Reactive:
         self.cfg_path = cfg_path
         self.profiles_dir = os.path.join(os.path.dirname(os.path.abspath(cfg_path)), "profiles")
         self.schedules_path = os.path.join(os.path.dirname(os.path.abspath(cfg_path)), "schedules.json")
+        self.token_path = os.path.join(os.path.dirname(os.path.abspath(cfg_path)), "web.token")
         self.sched_base_path = "/run/n174u-reactive/sched_base.json"
         self.sched_active = None
         self.sched_failed = None
@@ -611,6 +614,14 @@ class Reactive:
         self.preview_strip = ["000000"] * max(1, strip_leds)
         self.preview_rings = ["000000"] * max(1, ring_leds)
         self.last_frame_ts = 0.0
+
+    def auth_token(self):
+        try:
+            with open(self.token_path) as f:
+                tok = f.read().strip()
+            return tok or None
+        except OSError:
+            return None
 
     def _gpu_led_result(self, idx, color, ok):
         if not ok and self.gpu_led_last.get(idx) == color:
@@ -1498,7 +1509,38 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _check_auth(self):
+        token = self.daemon.auth_token() if hasattr(self.daemon, "auth_token") else None
+        if not token:
+            return True
+        hdr = self.headers.get("Authorization") or ""
+        ok = False
+        if hdr.startswith("Bearer "):
+            ok = hmac.compare_digest(hdr[7:].strip(), token)
+        elif hdr.startswith("Basic "):
+            try:
+                raw = base64.b64decode(hdr[6:].strip()).decode("utf-8")
+                _, _, pw = raw.partition(":")
+                ok = hmac.compare_digest(pw, token)
+            except Exception:
+                ok = False
+        if ok:
+            return True
+        body = json.dumps({"ok": False, "error": "no autorizado"}).encode()
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="n174u-reactive", charset="UTF-8"')
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in self.SECURITY_HEADERS:
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+        return False
+
     def do_GET(self):
+        if not self._check_auth():
+            return
         p = urllib.parse.urlparse(self.path).path
         if p == "/":
             self._send_file("index.html")
@@ -1555,6 +1597,8 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
         return body
 
     def do_POST(self):
+        if not self._check_auth():
+            return
         p = urllib.parse.urlparse(self.path).path
         routes = ("/api/config", "/api/manual", "/api/schedules",
                   "/api/profiles/save", "/api/profiles/load", "/api/profiles/delete")
@@ -1636,7 +1680,8 @@ def start_web(daemon, web_dir):
         return None
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True, name="webui").start()
-    LOG.info("WebUI en http://%s:%s", host, port)
+    LOG.info("WebUI en http://%s:%s (auth=%s)", host, port,
+             "token" if daemon.auth_token() else "off")
     return server
 
 
