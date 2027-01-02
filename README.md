@@ -206,6 +206,10 @@ python3 tests/test_logic.py
 
 Cubren interpolación de curva, paleta térmica, hex, efectos y armado de frame (sin tocar hardware).
 
+## Home Assistant
+
+Integración custom + tarjeta Lovelace en repo aparte: https://github.com/pchdomotichome/ha-n174u-reactive (HACS, config flow con URL/token, sensores de fans/temps/estado GPU, switch de modo manual, select de perfiles y card `custom:n174u-reactive-card` con previews y sparklines). Convive con la integración `nvidia_gpu` existente (telemetría GPU detallada).
+
 ## Revisión externa
 
 El prompt para Arena está en [docs/ARENA_REVIEW_PROMPT.md](docs/ARENA_REVIEW_PROMPT.md) y como issue en el repo.
