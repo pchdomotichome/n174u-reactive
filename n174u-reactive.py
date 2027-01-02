@@ -40,6 +40,9 @@ MANUAL_FLAG = "/opt/n174u-reactive/MANUAL"
 HEARTBEAT_FILE = "/run/n174u-reactive/heartbeat"
 MAX_BODY_BYTES = 65536
 GPU_STALE_S = 5.0
+HISTORY_MAX = 600
+HISTORY_POINTS = 120
+EVENTS_MAX = 50
 
 
 # ------------------------------------------------------------- validation ---
@@ -279,6 +282,15 @@ def write_sysfs(path, value):
     except OSError as e:
         LOG.warning("no pude escribir %s=%s: %s", path, value, e)
         return False
+
+
+def downsample_history(hist, limit=HISTORY_POINTS):
+    if len(hist) <= limit:
+        return list(hist)
+    step = len(hist) / float(limit)
+    out = [hist[min(len(hist) - 1, int(i * step))] for i in range(limit)]
+    out[-1] = hist[-1]
+    return out
 
 
 def write_heartbeat():
@@ -590,6 +602,8 @@ class Reactive:
         self.phase_rainbow = 0.0
         self.phase_wave = 0.0
         self.phase_move = 0.0
+        self.history = []
+        self.events = []
         self.manual_flag = MANUAL_FLAG
         self.manual = os.path.exists(self.manual_flag)
         strip_leds = int(cfg.get("strip", {}).get("leds", 46))
@@ -601,6 +615,10 @@ class Reactive:
     def _gpu_led_result(self, idx, color, ok):
         if not ok and self.gpu_led_last.get(idx) == color:
             self.gpu_led_last.pop(idx, None)  # retry from the loop next poll
+
+    def _add_event(self, text):
+        prev = getattr(self, "events", [])
+        self.events = (list(prev) + [{"t": round(time.time(), 1), "text": str(text)}])[-EVENTS_MAX:]
 
     # --- config -------------------------------------------------------------
     def get_config(self):
@@ -812,6 +830,7 @@ class Reactive:
                     if ok:
                         LOG.info("schedule: fin de regla %s -> config base restaurada",
                                  self.sched_active or "")
+                        self._add_event("Horario: vuelve config base")
                     else:
                         LOG.warning("schedule: no pude restaurar config base: %s", err)
                         return
@@ -844,6 +863,7 @@ class Reactive:
             self.sched_active = chosen.get("name")
             self.sched_failed = None
             LOG.info("schedule: aplico perfil %s (regla %s)", prof, chosen.get("name"))
+            self._add_event("Horario %s: perfil %s" % (chosen.get("name"), prof))
         elif self.sched_failed != chosen.get("name"):
             LOG.warning("schedule: no pude aplicar perfil %s: %s", prof, err)
             self.sched_failed = chosen.get("name")
@@ -1279,12 +1299,20 @@ class Reactive:
                 st = "loaded"
             else:
                 st = "free"
-            if self.gpu_state.get(idx) != st:
+            old_st = self.gpu_state.get(idx)
+            if old_st != st:
                 LOG.info("GPU%s estado %s -> %s (vram=%.0fMB util=%.0f%% %.0fW %sC)",
-                         idx, self.gpu_state.get(idx), st, g["vram_mb"], util, power,
+                         idx, old_st, st, g["vram_mb"], util, power,
                          ("%.0f" % g["temp"]) if g.get("temp") is not None else "N/A")
+                self._add_event("GPU%s %s → %s" % (idx, old_st or "?", st))
             new_state[idx] = st
         self.gpu_state = new_state
+
+        by_idx = {g["index"]: g.get("temp") for g in gpus}
+        sample = [round(time.time(), 1), by_idx.get(0), by_idx.get(1),
+                  self.cpu_temp, getattr(self, "case_applied", None)]
+        hist = getattr(self, "history", [])
+        self.history = (list(hist) + [sample])[-HISTORY_MAX:]
 
     def get_state(self):
         cfg = self.cfg
@@ -1294,6 +1322,8 @@ class Reactive:
         gpu_led = dict(self.gpu_led_last)
         preview_strip = list(self.preview_strip)
         preview_rings = self.preview_rings
+        history = downsample_history(list(getattr(self, "history", [])))
+        events = list(getattr(self, "events", [])[-15:])
         def sysnum(name):
             return read_int(os.path.join(nct, name)) if nct else None
         case_num = cfg["fans"].get("case_pwm", 6)
@@ -1347,6 +1377,12 @@ class Reactive:
             "scheduler": {
                 "active": getattr(self, "sched_active", None),
             },
+            "history": {
+                "points": history,
+                "max_points": HISTORY_POINTS,
+                "interval_s": cfg.get("poll_interval", 1.0),
+            },
+            "events": events,
         }
 
     # --- main ---------------------------------------------------------------
@@ -1583,6 +1619,8 @@ class ApiHandler(http.server.BaseHTTPRequestHandler):
             except OSError as e:
                 self._send_json({"ok": False, "error": str(e)}, 500)
                 return
+            if hasattr(self.daemon, "_add_event"):
+                self.daemon._add_event("Modo manual %s" % ("ON" if enabled else "OFF"))
             self._send_json({"ok": True, "manual": enabled})
 
 

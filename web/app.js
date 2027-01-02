@@ -500,6 +500,78 @@ function renderLighting(state) {
   $("gpuHint").textContent = "nvidia-smi · " + (sensors.gpu_age_s != null ? "hace " + sensors.gpu_age_s + "s" : "sin datos");
 }
 
+function renderSparkline(svgId, vals, lo, hi, color) {
+  const el = $(svgId);
+  if (!el) return;
+  el.innerHTML = "";
+  const n = vals.length;
+  if (!n) return;
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const v = vals[i];
+    if (v === null || v === undefined || !Number.isFinite(Number(v))) continue;
+    const frac = Math.max(0, Math.min(1, (Number(v) - lo) / (hi - lo)));
+    const x = n === 1 ? 150 : (i / (n - 1)) * 300;
+    const y = 42 - frac * 38;
+    pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+  }
+  const ns = "http://www.w3.org/2000/svg";
+  if (pts.length >= 2) {
+    const poly = document.createElementNS(ns, "polyline");
+    poly.setAttribute("points", pts.join(" "));
+    poly.setAttribute("fill", "none");
+    poly.setAttribute("stroke", color);
+    poly.setAttribute("stroke-width", "1.6");
+    poly.setAttribute("stroke-linejoin", "round");
+    poly.setAttribute("stroke-linecap", "round");
+    poly.setAttribute("vector-effect", "non-scaling-stroke");
+    el.appendChild(poly);
+  } else if (pts.length === 1) {
+    const [x, y] = pts[0].split(",");
+    const c = document.createElementNS(ns, "circle");
+    c.setAttribute("cx", x); c.setAttribute("cy", y); c.setAttribute("r", "2");
+    c.setAttribute("fill", color);
+    el.appendChild(c);
+  }
+}
+
+function renderHistory(state) {
+  const h = state.history || {};
+  const pts = Array.isArray(h.points) ? h.points : [];
+  renderSparkline("sparkG0", pts.map(p => p[1]), 20, 95, "#60a5fa");
+  renderSparkline("sparkG1", pts.map(p => p[2]), 20, 95, "#22d3ee");
+  renderSparkline("sparkCpu", pts.map(p => p[3]), 20, 95, "#fbbf24");
+  renderSparkline("sparkPwm", pts.map(p => p[4]), 0, 255, "#38bdf8");
+  const last = pts.length ? pts[pts.length - 1] : null;
+  const fmtTemp = v => v == null ? "—" : Math.round(v) + "°C";
+  $("sparkG0Val").textContent = last ? fmtTemp(last[1]) : "—";
+  $("sparkG1Val").textContent = last ? fmtTemp(last[2]) : "—";
+  $("sparkCpuVal").textContent = last ? (last[3] == null ? "—" : last[3].toFixed(1) + "°C") : "—";
+  $("sparkPwmVal").textContent = last && last[4] != null ? String(last[4]) : "—";
+  const span = pts.length ? Math.max(0, Math.round(pts[pts.length - 1][0] - pts[0][0])) : 0;
+  $("histHint").textContent = pts.length ? `${pts.length} pts · ${span}s` : "sin datos aún";
+
+  const evList = $("eventList");
+  evList.innerHTML = "";
+  const events = (state.events || []).slice().reverse();
+  if (!events.length) {
+    const li = document.createElement("li");
+    li.textContent = "Sin eventos";
+    evList.appendChild(li);
+    return;
+  }
+  events.forEach(e => {
+    const li = document.createElement("li");
+    const t = document.createElement("span");
+    t.className = "mono";
+    t.textContent = new Date((e.t || 0) * 1000).toLocaleTimeString("es-AR", {hour12: false});
+    const s = document.createElement("span");
+    s.textContent = String(e.text || "");
+    li.append(t, s);
+    evList.appendChild(li);
+  });
+}
+
 function renderPanel(state) {
   lastState = state;
   const l = state.lighting || {};
@@ -514,6 +586,7 @@ function renderPanel(state) {
 
   renderGpuCards(state);
   renderLighting(state);
+  renderHistory(state);
 
   $("tmaxValue").textContent = state.tmax != null ? Math.round(state.tmax) + "°" : "—";
   $("cpuTemp").textContent = state.cpu_temp != null ? state.cpu_temp.toFixed(1) + " °C" : "—";

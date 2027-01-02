@@ -265,6 +265,17 @@ input[type="checkbox"]{accent-color:var(--teal);width:15px;height:15px}
 .sched-days input{width:13px;height:13px;margin:0}
 .sched-enabled{flex-direction:row;align-items:center;gap:5px;font-size:11px;color:var(--text-muted)}
 .sched-actions{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}
+.spark-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.spark{background:var(--panel2);border:1px solid var(--line-subtle);border-radius:var(--radius-sm);padding:8px 10px}
+.spark-head{display:flex;justify-content:space-between;align-items:baseline;font-family:var(--mono);font-size:10.5px;color:var(--dim)}
+.spark-head .mono{color:var(--text)}
+.spark-svg{display:block;width:100%;height:42px;margin-top:4px;overflow:visible}
+.events-title{margin-top:12px;font-family:var(--mono);font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}
+.events{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:4px;max-height:150px;overflow-y:auto}
+.events li{display:flex;gap:8px;font-size:11px;color:var(--text-muted);border-top:1px solid var(--line-subtle);padding-top:4px}
+.events li:first-child{border-top:none;padding-top:0}
+.events li .mono{color:var(--dim);flex:0 0 auto}
+@media (max-width:640px){.spark-grid{grid-template-columns:1fr}}
 
 
 /* save bar */

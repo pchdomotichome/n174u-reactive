@@ -93,6 +93,7 @@ El daemon escribe la config de forma atómica en `/opt/n174u-reactive/config.jso
 - Pestañas: **Panel** (perfiles, estado en vivo, preview de LEDs y fans), **Efectos**, **Ventilación**, **GPU & General**, **Horarios**. Guardar cambios escribe el JSON y se aplica en caliente (los cambios de endpoint OpenRGB reconectan; los de `web.*` requieren reiniciar).
 - **Perfiles** (card en Panel): elegir/aplicar, guardar la config actual con un nombre (letras, números, espacio, `-` o `_`, máx. 40) y eliminar. Los perfiles se guardan validados en `/opt/n174u-reactive/profiles/<nombre>.json`; aplicar uno usa la misma escritura atómica/validación de `update_config`.
 - **Horarios** (pestaña Horarios): reglas `nombre + perfil + inicio/fin (HH:MM) + días + ON/OFF`. Una regla se aplica en su franja horaria local (si `fin < inicio` cruza medianoche, y los días cuentan el día de inicio); con varias activas gana la primera de la lista. Al entrar guarda la config base en `/run/n174u-reactive/sched_base.json` y aplica el perfil; al salir restaura la base. Si editás la config a mano mientras hay una regla activa, ese cambio pasa a ser la nueva base. Las reglas se guardan en `/opt/n174u-reactive/schedules.json`.
+- **Historial** (card en Panel): 4 sparklines en vivo (GPU0, GPU1, CPU Tctl, PWM caja) sobre los últimos 600 poll (~10 min) del daemon, y lista de los últimos cambios de estado (transiciones GPU, horarios aplicados/restaurados, modo manual). El daemon guarda el histórico en memoria y lo expone downsampleado en `/api/state` (`history.points` = `[t, gpu0, gpu1, cpu, pwm]`, máx. 120; `events` = últimos 15).
 - **Modo manual**: botón en el header o `touch /opt/n174u-reactive/MANUAL` → pausa LEDs reactivos (los fans siguen). `rm /opt/n174u-reactive/MANUAL` para reanudar.
 - Preview de la tira: dibuja la **U vista desde arriba** con los 3 tramos (`strip.u_segments`): lateral izquierdo (arranque trasero → frente), frente (izq → der), lateral derecho (frente → trasera). Los 4 anillos se dibujan como **círculos segmentados** (conic-gradient con los 16 colores reales de cada anillo) + glow.
 - Preview de las Zotac: `web/zotac-mask.png` es la silueta del área LED (`ZOTAC GAMING` + emblema + líneas, extraída de una foto propia de la RTX 3090 Trinity) usada como `mask` CSS; cada GPU muestra su color LED real con glow (y un pulso suave cuando está activa).
@@ -101,7 +102,7 @@ El daemon escribe la config de forma atómica en `/opt/n174u-reactive/config.jso
 
 | Método | Ruta | Descripción |
 |---|---|---|
-| GET | `/api/state` | Estado en vivo: GPUs, temps, fans (enable/pwm/rpm), glow, preview de LEDs |
+| GET | `/api/state` | Estado en vivo: GPUs, temps, fans (enable/pwm/rpm), glow, preview de LEDs, `sdk`, `sensors`, `scheduler`, `history` (hasta 120 puntos) y `events` |
 | GET | `/api/config` | Configuración actual (JSON) |
 | POST | `/api/config` | Reemplaza la config completa (valida secciones/efectos/colores/curva), guarda y aplica |
 | POST | `/api/manual` | `{"enabled": true|false}` crea/borra el flag de modo manual |
@@ -155,6 +156,8 @@ openrgb -d 0 -m Static -c FF00FF             # LED GPU0
 **Feature #3 — watchdog de fans** (`systemd/n174u-fan-watchdog.{service,timer}` + `fan_watchdog.py` + heartbeat en el daemon).
 
 **Feature #4 — scheduler de perfiles** (`GET/POST /api/schedules`, pestaña Horarios, `schedules.json` + base temporal en `/run/n174u-reactive/sched_base.json`). Probado en el host: guardar/listar reglas, rechazo de perfil inexistente, limpieza. `tests/test_p5.py`: validación de reglas, ventanas diurnas/nocturnas con días, aplicar→restaurar base y edición manual durante regla activa.
+
+**Feature #5 — historial en WebUI** (`history`/`events` en `/api/state`, card Historial con sparklines SVG + eventos). Verificado en host con screenshot de Chromium: 4 sparklines con valores actuales y lista de eventos. `tests/test_p6.py`: downsample, ring buffer 600/eventos 50, eventos por transición y payload de `get_state`.
 
 ## Configuración (config.json)
 
